@@ -1,0 +1,19 @@
+{
+	"schemaVersion": 1,
+	"id": "nucrun",
+	"version": "${version}",
+	"name": "NucRun",
+	"description": "Crystal Hollows Nucleus run tracker for Hypixel SkyBlock: crystal checklist, run timer, run counter and a loot slot machine.",
+	"authors": ["NucRun"],
+	"license": "MIT",
+	"environment": "client",
+	"entrypoints": {
+		"client": ["com.nucrun.NucRunClient"]
+	},
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.2",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}
