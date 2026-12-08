@@ -1,5 +1,6 @@
 package com.nucrun;
 
+import com.mojang.brigadier.arguments.FloatArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import net.fabricmc.api.ClientModInitializer;
@@ -55,7 +56,10 @@ public class NucRunClient implements ClientModInitializer {
 					return ok(c.getSource(), "Crystals and timer reset.");
 				}))
 				.then(literal("complete").executes(c -> {
-					RunTracker.INSTANCE.completeRun();
+					if (!RunTracker.INSTANCE.completeRun()) {
+						c.getSource().sendError(Component.literal("[NucRun] A run was already counted in the last 10 seconds."));
+						return 0;
+					}
 					return 1;
 				}))
 				.then(literal("spin")
@@ -76,6 +80,13 @@ public class NucRunClient implements ClientModInitializer {
 									cfg.save();
 									return ok(c.getSource(), "HUD moved to " + cfg.hudX + ", " + cfg.hudY);
 								}))))
+				.then(literal("scale")
+						.then(argument("scale", FloatArgumentType.floatArg(0.5f, 3f)).executes(c -> {
+							NucConfig cfg = NucConfig.get();
+							cfg.hudScale = FloatArgumentType.getFloat(c, "scale");
+							cfg.save();
+							return ok(c.getSource(), "HUD scale set to " + cfg.hudScale);
+						})))
 				.then(literal("stats").executes(c -> stats(c.getSource())))
 				.then(literal("resetstats").executes(c -> {
 					NucConfig old = NucConfig.get();
@@ -88,7 +99,9 @@ public class NucRunClient implements ClientModInitializer {
 					old.dyes = 0;
 					old.dryStreak = 0;
 					old.bestDryStreak = 0;
+					old.history = "";
 					old.save();
+					RunTracker.INSTANCE.resetSession();
 					return ok(c.getSource(), "Lifetime stats wiped.");
 				}))));
 
@@ -105,7 +118,7 @@ public class NucRunClient implements ClientModInitializer {
 	}
 
 	private static int spin(SlotMachine.Outcome outcome) {
-		SlotMachine.INSTANCE.spinForced(outcome);
+		SlotMachine.INSTANCE.practiceSpin(outcome);
 		return 1;
 	}
 
@@ -119,9 +132,10 @@ public class NucRunClient implements ClientModInitializer {
 				"§d§lNucRun commands",
 				"§f/nucrun start|stop|reset §7- manual timer / crystal control",
 				"§f/nucrun complete §7- count a run by hand (also spins)",
-				"§f/nucrun spin [alloy|dye|fail] §7- test the slot machine",
+				"§f/nucrun spin [alloy|dye|fail] §7- test the slot machine (doesn't count in stats)",
 				"§f/nucrun hud|anywhere|slots|sounds §7- toggles",
 				"§f/nucrun pos <x> <y> §7- move the HUD",
+				"§f/nucrun scale <0.5-3> §7- resize the HUD",
 				"§f/nucrun stats|resetstats"
 		};
 		for (String l : lines) src.sendFeedback(Component.literal(l));

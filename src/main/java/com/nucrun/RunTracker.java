@@ -27,12 +27,19 @@ public final class RunTracker {
 	private static final Pattern CRYSTAL_NAME = Pattern.compile(NAMES + " Crystal", Pattern.CASE_INSENSITIVE);
 	private static final Pattern PLACED = Pattern.compile("(?:placed|deposited) (?:the |an? |your )?" + NAMES + " Crystal", Pattern.CASE_INSENSITIVE);
 	private static final Pattern FOUND_INLINE = Pattern.compile("(?:found|obtained) (?:the |an? |your )?" + NAMES + " Crystal", Pattern.CASE_INSENSITIVE);
+	// Player / channel chat on Hypixel arrives as server messages too: "[MVP+] Name: msg", "Party > ...: msg", "From ...: msg"
+	private static final Pattern PLAYER_CHAT = Pattern.compile("^(?:Party|Guild|Officer|Co-op) >|^(?:From|To) |: ");
 	private static final Pattern LOOT_BUNDLE = Pattern.compile("(CRYSTAL NUCLEUS LOOT BUNDLE|Crystal Loot Bundle|Nucleus Loot)", Pattern.CASE_INSENSITIVE);
+
+	private static final long TAB_GRACE_MS = 15_000;
 
 	public static final RunTracker INSTANCE = new RunTracker();
 
 	private final Map<Crystal, Crystal.State> states = new EnumMap<>(Crystal.class);
 	private final Map<Crystal, Long> splits = new EnumMap<>(Crystal.class);
+	private final Map<Crystal, Long> changedAt = new EnumMap<>(Crystal.class);
+	private final long sessionStart = System.currentTimeMillis();
+	private long firstRunAt = 0;
 
 	private long runStart = 0;          // 0 = timer not running
 	private long lastRunTime = 0;
@@ -50,6 +57,17 @@ public final class RunTracker {
 
 	public Crystal.State state(Crystal c) { return states.get(c); }
 	public Long split(Crystal c) { return splits.get(c); }
+	/** System time the crystal last changed state, 0 if never. */
+	public long changedAt(Crystal c) { return changedAt.getOrDefault(c, 0L); }
+	public long sessionStart() { return sessionStart; }
+
+	/** Runs per hour this session, measured from the start of your first run. */
+	public double runsPerHour() {
+		if (sessionRuns == 0) return 0;
+		long from = firstRunAt != 0 ? firstRunAt : sessionStart;
+		double hours = (System.currentTimeMillis() - from) / 3_600_000.0;
+		return hours < 2.0 / 60 ? 0 : sessionRuns / hours;
+	}
 	public int sessionRuns() { return sessionRuns; }
 	public long lastRunTime() { return lastRunTime; }
 	public boolean timerRunning() { return runStart != 0; }
@@ -71,10 +89,19 @@ public final class RunTracker {
 	public void resetCrystals() {
 		for (Crystal c : Crystal.values()) states.put(c, Crystal.State.MISSING);
 		splits.clear();
+		changedAt.clear();
+	}
+
+	/** Clears session-only numbers (used by /nucrun resetstats). */
+	public void resetSession() {
+		sessionRuns = 0;
+		firstRunAt = 0;
+		lastRunTime = 0;
 	}
 
 	public void startTimer() {
 		runStart = System.currentTimeMillis();
+		if (firstRunAt == 0) firstRunAt = runStart;
 		splits.clear();
 	}
 
@@ -88,6 +115,7 @@ public final class RunTracker {
 		// Never downgrade PLACED -> FOUND from a late message
 		if (old == Crystal.State.PLACED && s == Crystal.State.FOUND) return;
 		states.put(c, s);
+		changedAt.put(c, System.currentTimeMillis());
 		if (s != Crystal.State.MISSING) {
 			// First crystal of a run starts the clock automatically
 			if (runStart == 0 && System.currentTimeMillis() - lastCompletion > 10_000) startTimer();
@@ -96,9 +124,9 @@ public final class RunTracker {
 	}
 
 	/** Called when the nucleus is completed. */
-	public void completeRun() {
+	public boolean completeRun() {
 		long now = System.currentTimeMillis();
-		if (now - lastCompletion < 10_000) return; // de-dupe multi-line loot messages
+		if (now - lastCompletion < 10_000) return false; // de-dupe multi-line loot messages
 		lastCompletion = now;
 
 		NucConfig cfg = NucConfig.get();
@@ -119,6 +147,7 @@ public final class RunTracker {
 		runStart = 0;
 		resetCrystals();
 		SlotMachine.INSTANCE.spin();
+		return true;
 	}
 
 	// ------------------------------------------------------------------ chat
@@ -127,11 +156,21 @@ public final class RunTracker {
 		String text = ChatFormatting.stripFormatting(message.getString());
 		if (text == null || text.isBlank()) return;
 
-		for (String line : text.split("\n")) {
-			handleLine(line.trim());
+		String[] lines = text.split("\n");
+		for (String line : lines) {
+			String l = line.trim();
+			if (!isPlayerChat(l)) handleLine(l);
 		}
-		// Let the slot machine look at the loot lines (after a completion in this message started a spin)
-		SlotMachine.INSTANCE.onLootLine(text);
+		// Then let the slot machine read the loot lines (a completion in this same message has already started the spin)
+		for (String line : lines) {
+			String l = line.trim();
+			if (!l.isEmpty() && !isPlayerChat(l)) SlotMachine.INSTANCE.onLootLine(l);
+		}
+	}
+
+	/** True for messages typed by players (public, party, guild, DMs) so nobody can fake a run or a jackpot. */
+	static boolean isPlayerChat(String line) {
+		return PLAYER_CHAT.matcher(line).find();
 	}
 
 	private void handleLine(String line) {
@@ -204,11 +243,20 @@ public final class RunTracker {
 				String st = m.group(2).toLowerCase(Locale.ROOT);
 				Crystal.State s = st.equals("placed") ? Crystal.State.PLACED
 						: st.equals("found") ? Crystal.State.FOUND : Crystal.State.MISSING;
-				// Hypixel resets the widget after a run; don't let a stale tab undo chat-detected progress
-				if (s == Crystal.State.MISSING && states.get(c) != Crystal.State.MISSING
-						&& System.currentTimeMillis() - lastCompletion > 15_000) {
-					states.put(c, s);
-				} else if (s != Crystal.State.MISSING) {
+				long now = System.currentTimeMillis();
+				// The tab widget lags behind chat by a few seconds:
+				//  - right after a run it still says Placed: don't resurrect the crystals (or restart the timer)
+				//  - right after chat says Found it may still say Not Found: don't undo it
+				if (now - lastCompletion < TAB_GRACE_MS) continue;
+				boolean downgrade = s.ordinal() < states.get(c).ordinal();
+				if (downgrade && now - changedAt(c) < TAB_GRACE_MS) continue;
+				if (s == Crystal.State.MISSING) {
+					if (states.get(c) != Crystal.State.MISSING) {
+						states.put(c, s);
+						splits.remove(c);
+						changedAt.put(c, now);
+					}
+				} else {
 					setState(c, s);
 				}
 			}

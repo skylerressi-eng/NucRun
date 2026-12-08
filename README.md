@@ -6,14 +6,16 @@ A Fabric mod for Minecraft **26.2** that's built for Crystal Nucleus runs in Hyp
 
 ## Features
 
-- **Crystal tracker**: shows all 5 crystals (Amber, Amethyst, Jade, Sapphire, Topaz) as Missing, Found or Placed, with the split time for each one.
-- **Run timer**: starts on its own when you find the first crystal of a run and stops when you get the Nucleus loot. Tracks your PB and average.
-- **Run counter**: counts lifetime and session runs. Stats are saved to `config/nucrun.json`.
+- **Crystal tracker**: shows all 5 crystals (Amber, Amethyst, Jade, Sapphire, Topaz) as Missing, Found or Placed, with the split time for each one. A row flashes when its crystal changes, and a progress bar fills as you collect them.
+- **Run timer**: starts on its own when you find the first crystal of a run and stops when you get the Nucleus loot. Tracks your PB and average. While a run is going, a pace bar shows how you're doing against your PB.
+- **Run counter**: counts lifetime and session runs, plus runs per hour. Stats are saved to `config/nucrun.json`.
 - **Nucleus Slots**: a slot machine spins after every run.
   - **Divan's Alloy** drops: all 3 reels land on Alloy and you get a JACKPOT.
   - **Dye** drops: all 3 reels land on Dye and you get a JACKPOT.
   - Anything else (Gemstone Mixture, etc.): the reels miss and it says **FAILED**. Sometimes it's a near miss where 2 jackpots line up and the third slides just past.
-  - It has sounds, confetti, screen shake, a dry-streak counter and some salty messages when you lose.
+  - It has a lever pull, motion-blurred reels, a drum roll when two jackpots line up, flying coins, confetti, screen shake, a dry-streak counter, your last 12 spins and some salty messages when you lose.
+  - If the alloy or dye message arrives a moment late, the reels are steered to the right result, or you get a **BONUS SPIN**.
+- Only *your* loot counts. Player, party and guild chat, and "WOW! Someone found…" broadcasts can't fake a run or a jackpot.
 
 The HUD only shows in the Crystal Hollows. It reads the `Area:` line in the tab list.
 
@@ -23,9 +25,10 @@ The HUD only shows in the Crystal Hollows. It reads the `Area:` line in the tab 
 |---|---|
 | `/nucrun start` / `stop` / `reset` | Control the timer and crystals by hand |
 | `/nucrun complete` | Count a run by hand (also spins) |
-| `/nucrun spin [alloy\|dye\|fail]` | Test the slot machine |
+| `/nucrun spin [alloy\|dye\|fail]` | Test the slot machine (doesn't count in your stats) |
 | `/nucrun hud` / `anywhere` / `slots` / `sounds` | Toggle features on and off |
 | `/nucrun pos <x> <y>` | Move the HUD |
+| `/nucrun scale <0.5-3>` | Resize the HUD |
 | `/nucrun stats` / `resetstats` | Show or wipe lifetime stats |
 
 ## Install

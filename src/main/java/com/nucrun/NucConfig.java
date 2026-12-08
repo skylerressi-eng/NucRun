@@ -31,6 +31,14 @@ public class NucConfig {
 	public int dyes = 0;
 	public int dryStreak = 0;
 	public int bestDryStreak = 0;
+	/** Last spins, oldest first: A = alloy, D = dye, X = fail. */
+	public String history = "";
+	public float hudScale = 1f;
+
+	public void pushHistory(char c) {
+		history = (history == null ? "" : history) + c;
+		if (history.length() > 12) history = history.substring(history.length() - 12);
+	}
 
 	private static NucConfig instance;
 
@@ -48,6 +56,9 @@ public class NucConfig {
 			NucRunClient.LOGGER.warn("Could not read nucrun.json, using defaults", e);
 		}
 		if (instance == null) instance = new NucConfig();
+		if (instance.history == null) instance.history = "";
+		if (!(instance.hudScale >= 0.5f && instance.hudScale <= 3f)) instance.hudScale = 1f; // also catches NaN
+		if (instance.history.length() > 12) instance.history = instance.history.substring(instance.history.length() - 12);
 	}
 
 	public void save() {
