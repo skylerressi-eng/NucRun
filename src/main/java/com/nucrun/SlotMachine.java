@@ -3,7 +3,11 @@ package com.nucrun;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.screens.inventory.tooltip.TooltipRenderUtil;
+import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.DyeColor;
 import net.minecraft.core.Holder;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
@@ -115,6 +119,8 @@ public final class SlotMachine {
 	private boolean creepFallSounded, heartbeatOn;
 	private float nextHeartbeat, nextFirework, fountainUntil, smokeUntil;
 	private float machineCx = -1, machineCy = 100, machineScale = 1;
+	// size of the machine being drawn (casino cabinet or OG chest), for particles that spawn around it
+	private float machineW = PANEL_W, machineH = PANEL_H, machinePayOff = 0, machineTrayOff = PANEL_H / 2f;
 
 	private SlotMachine() {}
 
@@ -303,6 +309,8 @@ public final class SlotMachine {
 		}
 		NucConfig cfg = NucConfig.get();
 		failLine = nearMiss ? NEAR_MISS_LINES[rng.nextInt(NEAR_MISS_LINES.length)] : FAIL_LINES[rng.nextInt(FAIL_LINES.length)];
+		int dryNext = cfg.dryStreak + (practice ? 0 : 1);
+		if (result == Outcome.FAIL && !nearMiss && dryNext > 0 && dryNext % 25 == 0) failLine = "§d§l" + dryNext + " DRY. RNGesus has left the chat.";
 
 		if (!practice) {
 			cfg.spins++;
@@ -312,14 +320,14 @@ public final class SlotMachine {
 					dryBroken = cfg.dryStreak;
 					cfg.dryStreak = 0;
 					cfg.pushHistory('A');
-					NucRunClient.chat("§6§l§k!!§r §6§lJACKPOT! DIVAN'S ALLOY! §6§l§k!!§r §7(after " + dryBroken + " dry runs)");
+					NucRunClient.chat("§d§lCRAZY RARE DROP! §6Divan's Alloy §7(after " + dryBroken + " dry runs)");
 				}
 				case DYE -> {
 					cfg.dyes++;
 					dryBroken = cfg.dryStreak;
 					cfg.dryStreak = 0;
 					cfg.pushHistory('D');
-					NucRunClient.chat(rainbow("JACKPOT! DYE DROP!", 0) + " §7(after " + dryBroken + " dry runs)");
+					NucRunClient.chat("§d§lPRAY RNGESUS DROP! " + rainbow("Dye", 0) + " §7(after " + dryBroken + " dry runs)");
 				}
 				default -> {
 					cfg.dryStreak++;
@@ -353,6 +361,9 @@ public final class SlotMachine {
 		// "J-A-C-K-P-O-T" letter slams, rising pitch
 		for (int i = 0; i < 8; i++) cue(t + 0.15f + i * 0.07f, SoundEvents.NOTE_BLOCK_PLING, 0.5f, notePitch(6 + i * 2));
 
+		if (NucConfig.get().ogStyle()) { // the prize flooding the menu, ring by ring
+			for (int i = 0; i < 6; i++) cue(t + 0.4f + i * 0.08f, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.35f, 0.8f + i * 0.12f);
+		}
 		fountainUntil = t + 2.2f;
 		nextFirework = t + 0.3f;
 		confettiRain(alloy ? 120 : 150);
@@ -429,7 +440,13 @@ public final class SlotMachine {
 
 		// ---- placement: auto-fit to the screen, dodge the HUD, zoom on tension, punch on win
 		// leave room for the 12% tension zoom + win punch so the cabinet never leaves the screen
-		float fit = Math.min(cfg.slotScale, (sh - 36f) / ((PANEL_H + SIGN_H + 12f) * 1.24f));
+		boolean og = cfg.ogStyle();
+		float contentH = og ? OG_TOP + OG_H + OG_BELOW : PANEL_H + SIGN_H + 12f;
+		machineW = og ? OG_W : PANEL_W;
+		machineH = og ? OG_H : PANEL_H;
+		machinePayOff = og ? OG_PAY_Y + 8 - OG_H / 2f : REEL_MID - PANEL_H / 2f + SIGN_H / 2f;
+		machineTrayOff = og ? OG_H / 2f - 6 : PANEL_H / 2f - SIGN_H / 2f - 6;
+		float fit = Math.min(cfg.slotScale, (sh - 36f) / (contentH * 1.24f));
 		fit = Math.max(0.4f, fit);
 		float winSince = announced ? t - finishAt - ANNOUNCE_DELAY : -1f;
 		float punch = winSince >= 0 && result != Outcome.FAIL ? (float) (0.1 * Math.exp(-5 * winSince) * Math.cos(winSince * 18)) : 0f;
@@ -440,7 +457,7 @@ public final class SlotMachine {
 		float s = zoom * scaleIn * scaleOut;
 
 		float wantCx = sw / 2f;
-		float halfW = (PANEL_W / 2f + 30) * s;
+		float halfW = (machineW / 2f + (og ? 6 : 30)) * s;
 		if (TrackerHud.screenRight > 0 && wantCx - halfW < TrackerHud.screenRight + 6f && 26f < TrackerHud.screenBottom) {
 			wantCx = Math.min(TrackerHud.screenRight + 6f + halfW, sw - halfW);
 		}
@@ -459,7 +476,7 @@ public final class SlotMachine {
 			shakeX += (float) Math.sin(t * 47f) * 0.4f * tension;
 		}
 
-		float cy = 22f + (SIGN_H + 6f + PANEL_H / 2f) * fit * 1.12f;
+		float cy = og ? 18f + (OG_TOP + OG_H / 2f) * fit * 1.12f : 22f + (SIGN_H + 6f + PANEL_H / 2f) * fit * 1.12f;
 		float cx = dodgeX;
 		machineCx = cx;
 		machineCy = cy;
@@ -475,13 +492,18 @@ public final class SlotMachine {
 			g.pose().pushMatrix();
 			g.pose().translate(cx + shakeX, cy + shakeY);
 			g.pose().scale(s, s);
-			g.pose().translate(-PANEL_W / 2f, -PANEL_H / 2f + SIGN_H / 2f);
-			drawCabinet(g, font, t, winSince);
-			drawReels(g, font, t, winSince);
-			drawLever(g, t);
-			drawCoin(g, t);
-			drawStatus(g, font, t, winSince);
-			if (winSince >= 0 && result == Outcome.FAIL) drawStamp(g, font, winSince);
+			if (og) {
+				g.pose().translate(-OG_W / 2f, -OG_H / 2f);
+				drawOg(g, font, t, winSince);
+			} else {
+				g.pose().translate(-PANEL_W / 2f, -PANEL_H / 2f + SIGN_H / 2f);
+				drawCabinet(g, font, t, winSince);
+				drawReels(g, font, t, winSince);
+				drawLever(g, t);
+				drawCoin(g, t);
+				drawStatus(g, font, t, winSince);
+				if (winSince >= 0 && result == Outcome.FAIL) drawStamp(g, font, winSince, PANEL_W / 2f, REEL_MID);
+			}
 			g.pose().popMatrix();
 		}
 
@@ -797,14 +819,14 @@ public final class SlotMachine {
 	}
 
 	/** Rubber stamp slammed across the glass. */
-	private void drawStamp(GuiGraphicsExtractor g, Font font, float since) {
+	private void drawStamp(GuiGraphicsExtractor g, Font font, float since, float sx, float sy) {
 		float slam = clamp01(since / 0.14f);
 		float scale = 2.6f + 3f * (1f - easeInCubic(slam));
 		int a = (int) (Math.min(1f, since / 0.08f) * 235);
 		String word = "§lFAILED";
 		int w = font.width(word);
 		g.pose().pushMatrix();
-		g.pose().translate(PANEL_W / 2f, REEL_MID);
+		g.pose().translate(sx, sy);
 		g.pose().rotate(-0.22f);
 		g.pose().scale(scale, scale);
 		// stamp border
@@ -848,6 +870,259 @@ public final class SlotMachine {
 			g.fill(x + 1, y + 1, x + pip - 1, y + pip - 1, col);
 			x += pip + spacing;
 		}
+	}
+
+
+	// ================================================================ OG style: a SkyBlock chest menu
+
+	private static final Identifier CHEST_BG = Identifier.withDefaultNamespace("textures/gui/container/generic_54.png");
+	private static final Identifier SLOT_HL_BACK = Identifier.withDefaultNamespace("container/slot_highlight_back");
+	private static final Identifier SLOT_HL_FRONT = Identifier.withDefaultNamespace("container/slot_highlight_front");
+	private static final int OG_ROWS = 6, OG_REEL_ROWS = 5, OG_PAY_ROW = 2;
+	private static final int OG_W = 176, OG_H = 17 + OG_ROWS * 18 + 7;  // 132: a 6-row chest
+	private static final int OG_TOP = 26, OG_BELOW = 72;                // room for JACKPOT above, tooltip below
+	private static final int[] OG_REEL_COLS = {2, 4, 6};
+	private static final int OG_PAY_Y = 18 + OG_PAY_ROW * 18;
+	private static final DyeColor[] MARQUEE = {DyeColor.YELLOW, DyeColor.ORANGE, DyeColor.RED, DyeColor.MAGENTA,
+			DyeColor.PURPLE, DyeColor.BLUE, DyeColor.LIGHT_BLUE, DyeColor.CYAN, DyeColor.LIME};
+	private static final Map<DyeColor, ItemStack> PANES = new HashMap<>();
+	private static final ItemStack BARRIER = new ItemStack(Items.BARRIER);
+
+	private static ItemStack pane(DyeColor c) {
+		return PANES.computeIfAbsent(c, k -> new ItemStack(Items.STAINED_GLASS_PANE.pick(k)));
+	}
+
+	private static int slotX(int col) {
+		return 8 + col * 18;
+	}
+
+	private static int slotY(int row) {
+		return 18 + row * 18;
+	}
+
+	private static boolean isReelCol(int col) {
+		return col == 2 || col == 4 || col == 6;
+	}
+
+	private void drawOg(GuiGraphicsExtractor g, Font font, float t, float winSince) {
+		boolean win = winSince >= 0 && result != Outcome.FAIL;
+		boolean fail = winSince >= 0 && result == Outcome.FAIL;
+
+		// glow halo around the chest on a win
+		if (win) {
+			for (int i = 3; i >= 0; i--) {
+				int a = (int) ((0x50 - i * 0x10) * clamp01(winSince * 3f));
+				int rgb = result == Outcome.ALLOY ? 0xFFC800 : hueRgb(t * 0.5f + i * 0.1f);
+				g.fill(-3 - i * 3, -3 - i * 3, OG_W + 3 + i * 3, OG_H + 3 + i * 3, (a << 24) | rgb);
+			}
+		} else if (tension > 0.05f) {
+			int a = (int) (tension * 0x70 * pulse(t, 9f + tension * 6f));
+			g.fill(-4, -4, OG_W + 4, OG_H + 4, (a << 24) | 0xFFAA00);
+		}
+
+		// the real chest GUI art: top 6 rows + the bottom edge
+		g.blit(RenderPipelines.GUI_TEXTURED, CHEST_BG, 0, 0, 0f, 0f, OG_W, OG_ROWS * 18 + 17, 256, 256);
+		g.blit(RenderPipelines.GUI_TEXTURED, CHEST_BG, 0, OG_ROWS * 18 + 17, 0f, 215f, OG_W, 7, 256, 256);
+
+		g.text(font, "Nucleus Slots", 8, 6, 0xFF404040, false);
+		String right = win ? (result == Outcome.ALLOY ? "§6§lJACKPOT!" : rainbow("JACKPOT!", t))
+				: fail ? "§4§lFAILED" : tension > 0.05f ? ((int) (t * 6) % 2 == 0 ? "§c§lONE MORE!" : "§6§lONE MORE!")
+				: practice ? "§8Practice" : "";
+		if (!right.isEmpty()) g.text(font, right, OG_W - 8 - font.width(right), 6, 0xFFFFFFFF, false);
+
+		// ---- glass panes: marquee lights while rolling, rainbow on a win, red wipe on a fail
+		float rollSpeed = 9f + tension * 14f;
+		for (int r = 0; r < OG_REEL_ROWS; r++) {
+			for (int c = 0; c < 9; c++) {
+				if (isReelCol(c)) continue;
+				ItemStack st;
+				boolean border = c == 0 || c == 8;
+				if (win) {
+					st = pane(result == Outcome.ALLOY
+							? ((int) (t * 8 + r + c) % 2 == 0 ? DyeColor.YELLOW : DyeColor.ORANGE)
+							: MARQUEE[Math.floorMod((int) (t * 12) + r + c, MARQUEE.length)]);
+				} else if (fail) {
+					boolean wiped = winSince > r * 0.08f;
+					st = pane(!wiped ? DyeColor.BLACK : winSince < 1.6f ? DyeColor.RED : DyeColor.GRAY);
+				} else if (r == OG_PAY_ROW) {
+					st = pane(tension > 0.05f ? ((int) (t * 10) % 2 == 0 ? DyeColor.ORANGE : DyeColor.YELLOW) : DyeColor.LIME);
+				} else if (border) {
+					int phase = (int) Math.floor(t * rollSpeed) + (c == 0 ? r : OG_REEL_ROWS - 1 - r);
+					st = t < REEL_START ? pane(DyeColor.PURPLE) : pane(MARQUEE[Math.floorMod(phase, MARQUEE.length)]);
+				} else {
+					st = pane(DyeColor.BLACK);
+				}
+				g.item(st, slotX(c), slotY(r));
+			}
+		}
+
+		// ---- the reels: SkyBlock items scrolling through the chest slots
+		int areaTop = slotY(0) - 1, areaBot = slotY(OG_REEL_ROWS - 1) + 17;
+		for (int i = 0; i < 3; i++) {
+			Reel reel = reels[i];
+			int x = slotX(OG_REEL_COLS[i]);
+			float pos = reel.position(t);
+			float vel = Math.abs(reel.velocity(t));
+			boolean stopped = reel.stopped(t) && reel.landed != null;
+			if (stopped) g.blitSprite(RenderPipelines.GUI_TEXTURED, SLOT_HL_BACK, x - 4, OG_PAY_Y - 4, 24, 24);
+
+			g.enableScissor(x - 1, areaTop, x + 17, areaBot);
+			int base = (int) Math.floor(pos);
+			float frac = pos - base;
+			float stretch = 1f + Math.min(0.9f, vel / 30f);
+			int trailA = (int) (Math.min(1f, vel / SPEED) * 70);
+			for (int k = -3; k <= 3; k++) {
+				float y = OG_PAY_Y + (k - frac) * 18f;
+				Sym sym = reel.symbol(base + k);
+				float sc = 1f;
+				if (win && base + k == reel.target) sc = 1f + 0.18f * pulse(t, 8f);
+				if (reel.creep && i == 2 && base + k == reel.target + 1 && reel.stopped(t)) sc = 1f + 0.12f * pulse(t, 14f);
+				if (trailA > 4) g.fill(x + 2, (int) y - 4, x + 14, (int) y + 20, (trailA << 24) | (sym.color & 0xFFFFFF));
+				g.pose().pushMatrix();
+				g.pose().translate(x + 8f, y + 8f);
+				g.pose().scale(sc, sc * stretch);
+				g.pose().translate(-8f, -8f);
+				g.item(sym.icon(reel.variant(base + k)), 0, 0);
+				g.pose().popMatrix();
+			}
+			g.disableScissor();
+			// drum depth: the top and bottom slots of each reel fall into shadow
+			g.fillGradient(x - 1, areaTop, x + 17, areaTop + 20, 0xB0000000, 0x00000000);
+			g.fillGradient(x - 1, areaBot - 20, x + 17, areaBot, 0x00000000, 0xB0000000);
+			if (stopped) {
+				g.blitSprite(RenderPipelines.GUI_TEXTURED, SLOT_HL_FRONT, x - 4, OG_PAY_Y - 4, 24, 24);
+				float land = clamp01((t - reel.stopAt) / 0.25f);
+				if (land < 1f) { // landing flash
+					int a = (int) ((1f - land) * 0xC0);
+					g.fill(x, OG_PAY_Y, x + 16, OG_PAY_Y + 16, (a << 24) | 0xFFFFFF);
+				}
+			}
+		}
+
+		// ---- win: the prize floods the menu, slot by slot from the centre out
+		if (win) {
+			ItemStack prize = (result == Outcome.ALLOY ? Sym.ALLOY : Sym.DYE).icon(0);
+			for (int r = 0; r < OG_REEL_ROWS; r++) {
+				for (int c = 0; c < 9; c++) {
+					if (isReelCol(c) && r == OG_PAY_ROW) continue;
+					float d = (float) Math.hypot(c - 4, (r - OG_PAY_ROW) * 1.2f);
+					float since = winSince - 0.35f - d * 0.07f;
+					if (since <= 0) continue;
+					float pop = easeOutBack(clamp01(since / 0.22f), 2.2f);
+					float bob = (float) Math.sin(t * 6f - d) * 0.8f;
+					int x = slotX(c), y = slotY(r);
+					g.fill(x, y, x + 16, y + 16, 0xFF8B8B8B);
+					g.pose().pushMatrix();
+					g.pose().translate(x + 8f, y + 8f + bob);
+					g.pose().scale(pop, pop);
+					g.pose().translate(-8f, -8f);
+					g.item(prize, 0, 0);
+					g.pose().popMatrix();
+				}
+			}
+		}
+
+		// ---- bottom row: your last 9 spins, newest on the right
+		String h = NucConfig.get().history == null ? "" : NucConfig.get().history;
+		int n = Math.min(9, h.length());
+		for (int c = 0; c < 9; c++) {
+			int idx = h.length() - 9 + c;
+			ItemStack st;
+			if (idx < 0 || idx >= h.length()) st = pane(DyeColor.GRAY);
+			else {
+				char ch = h.charAt(idx);
+				st = ch == 'A' ? Sym.ALLOY.icon(0) : ch == 'D' ? Sym.DYE.icon(0) : BARRIER;
+			}
+			float sc = 1f;
+			if (c == 8 && n > 0 && announced && !practice && winSince >= 0) sc = easeOutBack(clamp01(winSince / 0.3f), 2.5f);
+			g.pose().pushMatrix();
+			g.pose().translate(slotX(c) + 8f, slotY(5) + 8f);
+			g.pose().scale(sc, sc);
+			g.pose().translate(-8f, -8f);
+			g.item(st, 0, 0);
+			g.pose().popMatrix();
+		}
+
+		if (fail) {
+			int a = (int) (clamp01((winSince - 0.3f) / 0.6f) * 0x60);
+			g.fill(7, 17, OG_W - 7, slotY(OG_REEL_ROWS) - 1, a << 24);
+			drawStamp(g, font, winSince, OG_W / 2f, OG_PAY_Y + 8);
+		}
+		if (win) drawJackpotLetters(g, font, OG_W / 2, -14, winSince, t);
+		drawOgTooltip(g, font, t, winSince);
+	}
+
+	/** The status, written as a SkyBlock item tooltip under the menu. */
+	private void drawOgTooltip(GuiGraphicsExtractor g, Font font, float t, float winSince) {
+		List<String> lines = new ArrayList<>();
+		NucConfig cfg = NucConfig.get();
+		if (winSince < 0) {
+			if (tension > 0.05f) lines.add((int) (t * 6) % 2 == 0 ? "§c§l!! ONE MORE !!" : "§6§l!! ONE MORE !!");
+			else if (t < REEL_START) lines.add("§aInserting run...");
+			else lines.add("§eRolling" + ".".repeat((int) (t * 4) % 4));
+			StringBuilder sb = new StringBuilder("§7Reels: ");
+			for (int i = 0; i < 3; i++) {
+				Reel r = reels[i];
+				if (r.stopped(t) && r.landed != null) sb.append(colorCode(r.landed)).append(r.landed.label);
+				else sb.append("§8???");
+				if (i < 2) sb.append(" §8| ");
+			}
+			lines.add(sb.toString());
+			lines.add("");
+			lines.add(rngMeter(cfg.dryStreak));
+		} else if (result == Outcome.ALLOY) {
+			lines.add("§6Divan's Alloy");
+			lines.add("§7Dropped from the §5Crystal Nucleus§7.");
+			if (!practice && dryBroken > 0) lines.add("§7Dry streak broken: §c" + dryBroken + " §7runs");
+			lines.add("");
+			lines.add("§6§lLEGENDARY");
+		} else if (result == Outcome.DYE) {
+			lines.add(rainbow("Dye Drop", t));
+			lines.add("§7One in a million. Well, nearly.");
+			if (!practice && dryBroken > 0) lines.add("§7Dry streak broken: §c" + dryBroken + " §7runs");
+			lines.add("");
+			lines.add("§d§lPRAY RNGESUS DROP");
+		} else {
+			lines.add("§c§lGAMBA FAILED");
+			lines.add("§7You got: §9Gemstone Mixture");
+			lines.add((nearMiss ? "§c" : "§7") + failLine);
+			lines.add("");
+			lines.add(rngMeter(cfg.dryStreak));
+		}
+		int w = 0;
+		for (String l : lines) w = Math.max(w, font.width(l));
+		int lh = lines.size() * 10 + 2 - 2;
+		int x = (OG_W - w) / 2, y = OG_H + 14;
+		float pop = winSince >= 0 ? easeOutBack(clamp01(winSince / 0.25f), 2f) : 1f;
+		g.pose().pushMatrix();
+		g.pose().translate(OG_W / 2f, y + lh / 2f);
+		g.pose().scale(pop, pop);
+		g.pose().translate(-OG_W / 2f, -(y + lh / 2f));
+		TooltipRenderUtil.extractTooltipBackground(g, x, y, w, lh, null);
+		int ly = y;
+		for (int i = 0; i < lines.size(); i++) {
+			g.text(font, lines.get(i), x, ly, 0xFFFFFFFF, true);
+			ly += i == 0 ? 12 : 10;
+		}
+		g.pose().popMatrix();
+	}
+
+	private static String colorCode(Sym s) {
+		return switch (s) {
+			case ALLOY -> "§6";
+			case DYE -> "§d";
+			case MIXTURE, PART -> "§9";
+			case GEM -> "§5";
+			case MITHRIL -> "§b";
+			case JUNK -> "§7";
+		};
+	}
+
+	/** SkyBlock-style RNG meter: fills the longer you go without a jackpot. */
+	static String rngMeter(int dry) {
+		float fill = 1f - (float) Math.exp(-dry / 15.0);
+		int bars = 20, on = Math.round(fill * bars);
+		return "§dRNG Meter §5§m" + " ".repeat(on) + "§f§m" + " ".repeat(bars - on) + "§r §d" + Math.round(fill * 100) + "%";
 	}
 
 	// ================================================================ sounds
@@ -957,7 +1232,7 @@ public final class SlotMachine {
 	/** Effects that keep spawning for a while: coin fountain, fireworks, smoke. */
 	private void spawnOngoing(float t, float cx, float cy, float s, int sw, int sh) {
 		float dt = Math.max(0f, t - lastT);
-		float trayY = cy + (PANEL_H / 2f - SIGN_H / 2f - 6) * s;
+		float trayY = cy + machineTrayOff * s;
 		if (t < fountainUntil) {
 			// Two coin cannons on the sides of the cabinet, shooting outward so the result stays readable
 			int n = Math.round(dt * 34f + rng.nextFloat() * 0.6f);
@@ -966,7 +1241,7 @@ public final class SlotMachine {
 				p.kind = Kind.COIN;
 				p.item = coinFor();
 				int side = rng.nextBoolean() ? 1 : -1;
-				p.x = cx + side * (PANEL_W / 2f + 6f) * s;
+				p.x = cx + side * (machineW / 2f + 6f) * s;
 				p.y = trayY - rng.nextFloat() * 40f * s;
 				p.vx = side * (60f + rng.nextFloat() * 170f);
 				p.vy = -200f - rng.nextFloat() * 200f;
@@ -982,8 +1257,8 @@ public final class SlotMachine {
 		if (t < smokeUntil && rng.nextFloat() < dt * 18f) {
 			Particle p = new Particle();
 			p.kind = Kind.SMOKE;
-			p.x = cx + (rng.nextFloat() - 0.5f) * PANEL_W * s * 0.8f;
-			p.y = cy - (PANEL_H / 2f + SIGN_H / 2f) * s;
+			p.x = cx + (rng.nextFloat() - 0.5f) * machineW * s * 0.8f;
+			p.y = cy - (machineH / 2f + 4f) * s;
 			p.vx = (rng.nextFloat() - 0.5f) * 14f;
 			p.vy = -18f - rng.nextFloat() * 18f;
 			p.size = 3f + rng.nextFloat() * 3f;
@@ -1025,8 +1300,8 @@ public final class SlotMachine {
 			boolean burst = i < count / 2;
 			if (burst) { // cannon blast from behind the sign, mostly upward and outward
 				float side = rng.nextBoolean() ? 1f : -1f;
-				p.x = (machineCx > 0 ? machineCx : w / 2f) + side * (PANEL_W / 2f) * machineScale;
-				p.y = machineCy - (PANEL_H / 2f) * machineScale;
+				p.x = (machineCx > 0 ? machineCx : w / 2f) + side * (machineW / 2f) * machineScale;
+				p.y = machineCy - (machineH / 2f) * machineScale;
 				float sp = 80f + rng.nextFloat() * 240f;
 				p.vx = side * sp * (0.4f + rng.nextFloat() * 0.6f);
 				p.vy = -sp;
@@ -1049,7 +1324,7 @@ public final class SlotMachine {
 		Minecraft mc = Minecraft.getInstance();
 		float w = mc.getWindow().getGuiScaledWidth();
 		float x = machineCx > 0 ? machineCx : w / 2f;
-		float y = machineCy - (PANEL_H / 2f - REEL_MID) * machineScale;
+		float y = machineCy + machinePayOff * machineScale;
 		for (int i = 0; i < 26; i++) {
 			Particle p = new Particle();
 			p.kind = Kind.DUST;

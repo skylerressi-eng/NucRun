@@ -35,6 +35,12 @@ public class NucConfig {
 	public String history = "";
 	public float hudScale = 1f;
 	public float slotScale = 1f;
+	/** "og" = SkyBlock chest menu, "casino" = the slot-machine cabinet. */
+	public String slotStyle = "og";
+
+	public boolean ogStyle() {
+		return !"casino".equals(slotStyle);
+	}
 	/** Most recent runs, oldest first (capped). */
 	public java.util.List<RunRecord> runs = new java.util.ArrayList<>();
 

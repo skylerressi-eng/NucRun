@@ -102,6 +102,15 @@ public class NucRunClient implements ClientModInitializer {
 							cfg.save();
 							return ok(c.getSource(), "Slot machine scale set to " + cfg.slotScale);
 						})))
+				.then(literal("style")
+						.executes(c -> {
+							NucConfig cfg = NucConfig.get();
+							cfg.slotStyle = cfg.ogStyle() ? "casino" : "og";
+							cfg.save();
+							return ok(c.getSource(), "Slot style: " + (cfg.ogStyle() ? "OG SkyBlock menu" : "Casino cabinet"));
+						})
+						.then(literal("og").executes(c -> setStyle(c.getSource(), "og")))
+						.then(literal("casino").executes(c -> setStyle(c.getSource(), "casino"))))
 				.then(literal("stats").executes(c -> stats(c.getSource())))
 				.then(literal("resetstats").executes(c -> {
 					NucConfig old = NucConfig.get();
@@ -154,6 +163,7 @@ public class NucRunClient implements ClientModInitializer {
 				"§f/nucrun pos <x> <y> §7- move the HUD",
 				"§f/nucrun scale <0.5-3> §7- resize the HUD",
 				"§f/nucrun slotscale <0.5-2.5> §7- resize the slot machine",
+				"§f/nucrun style [og|casino] §7- OG SkyBlock menu or casino cabinet",
 				"§f/nucrun skip §7- hide the current spin (still counts)",
 				"§f/nucrun stats|resetstats"
 		};
@@ -174,6 +184,13 @@ public class NucRunClient implements ClientModInitializer {
 	}
 
 	/** Print a client-side message in chat. */
+	private static int setStyle(FabricClientCommandSource src, String style) {
+		NucConfig cfg = NucConfig.get();
+		cfg.slotStyle = style;
+		cfg.save();
+		return ok(src, "Slot style: " + (cfg.ogStyle() ? "OG SkyBlock menu" : "Casino cabinet"));
+	}
+
 	public static void chat(String msg) {
 		Minecraft.getInstance().gui.hud.getChat().addClientSystemMessage(Component.literal(msg));
 	}

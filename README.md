@@ -10,6 +10,8 @@ A Fabric mod for Minecraft **26.2** that's built for Crystal Nucleus runs in Hyp
 - **Run timer**: starts on its own when you find the first crystal of a run and stops when you get the Nucleus loot. Tracks your PB and average. While a run is going, a pace bar shows how you're doing against your PB.
 - **Run counter**: counts lifetime and session runs, plus runs per hour. Stats are saved to `config/nucrun.json`.
 - **Nucleus Slots**: a slot machine spins after every run.
+  - **OG style** (default): it looks like a SkyBlock chest menu. You get the real chest GUI, glass-pane border lights that chase while it rolls, SkyBlock items scrolling through the slots, a tooltip with the result and an RNG Meter, and your last 9 spins along the bottom row. On a jackpot the prize floods the whole menu; on a fail the panes go red.
+  - **Casino style**: the slot-machine cabinet. Switch with `/nucrun style`.
   - **Divan's Alloy** drops: all 3 reels land on Alloy and you get a JACKPOT.
   - **Dye** drops: all 3 reels land on Dye and you get a JACKPOT.
   - Anything else (Gemstone Mixture, etc.): the reels miss and it says **FAILED**. Sometimes it's a near miss where 2 jackpots line up and the third slides just past.
@@ -28,6 +30,7 @@ The HUD only shows in the Crystal Hollows. It reads the `Area:` line in the tab 
 | `/nucrun start` / `stop` / `reset` | Control the timer and crystals by hand |
 | `/nucrun complete` | Count a run by hand (also spins) |
 | `/nucrun spin [alloy\|dye\|fail]` | Test the slot machine (doesn't count in your stats) |
+| `/nucrun style [og\|casino]` | OG SkyBlock menu or casino cabinet |
 | `/nucrun hud` / `anywhere` / `slots` / `sounds` | Toggle features on and off |
 | `/nucrun pos <x> <y>` | Move the HUD |
 | `/nucrun scale <0.5-3>` | Resize the HUD |
