@@ -36,7 +36,7 @@ public final class SlotMachine {
 	private static final Pattern ALLOY = Pattern.compile("Divan'?s Alloy", Pattern.CASE_INSENSITIVE);
 	private static final Pattern DYE = Pattern.compile("\\bDye\\b");
 
-	public enum Outcome { ALLOY, DYE, FAIL }
+	public enum Outcome { ALLOY, DYE, PROFIT, FAIL }
 
 	enum Sym {
 		ALLOY("Alloy", 0xFFFFAA00, 1, SkyItems.DIVAN_ALLOY),
@@ -114,6 +114,8 @@ public final class SlotMachine {
 	private float finishAt;
 	private Outcome pending = Outcome.FAIL, forced, queued, result;
 	private String failLine = "";
+	private Prices.Eval eval;            // what the run's loot was worth (null = unknown)
+	private ItemStack profitIcon;        // the run's best drop, shown on all 3 reels for a PROFIT
 	private int lastTickCount, dryBroken;
 	private float shakeSeed, dodgeX = -1, tension, dim, lastT;
 	private boolean creepFallSounded, heartbeatOn;
@@ -145,8 +147,50 @@ public final class SlotMachine {
 	}
 
 	/** RunTracker read the whole loot block. */
-	public void lootComplete() {
-		// Nothing to do: resolve() checks RunTracker.readingLoot() each frame.
+	public void lootComplete(Prices.Eval e) {
+		if (!active || practice || e == null) return;
+		eval = e;
+		if (!e.priced() || e.profit() <= 0) return; // a losing (or unpriced) run stays a FAIL
+		setProfitIcon(e.topId());
+		if (!resolved) {
+			if (pending == Outcome.FAIL) pending = Outcome.PROFIT; // jackpots still win over profit
+		} else if (!announced) {
+			if (result == Outcome.FAIL && !replan(now(), Outcome.PROFIT)) queued = Outcome.PROFIT;
+		} else if (result == Outcome.FAIL) {
+			Prices.Eval keep = eval;
+			undoFail();
+			begin(Outcome.PROFIT, false);
+			eval = keep;
+			setProfitIcon(keep.topId());
+			NucRunClient.chat("§e§lWAIT... §a§lIT WAS PROFIT!");
+		}
+	}
+
+	/** Test spin for /nucrun spin profit: made-up but realistic numbers. */
+	public void practiceProfit() {
+		begin(Outcome.PROFIT, true);
+		eval = new Prices.Eval(true, 2_450_000, 480_000, List.of(), "GEMSTONE_MIXTURE", "Gemstone Mixture");
+		setProfitIcon("GEMSTONE_MIXTURE");
+	}
+
+	private void setProfitIcon(String id) {
+		SkyItems.Icon icon = SkyItems.byId(id);
+		profitIcon = icon == null ? null : icon.get();
+	}
+
+	/** The reel symbol a profitable run's best drop lands as. */
+	private Sym profitSym() {
+		String id = eval == null || eval.topId() == null ? "" : eval.topId();
+		if (id.equals("GEMSTONE_MIXTURE")) return Sym.MIXTURE;
+		if (id.endsWith("_GEM")) return Sym.GEM;
+		if (id.equals("MITHRIL_ORE")) return Sym.MITHRIL;
+		for (String part : Prices.ROBOT_PARTS) if (part.equals(id)) return Sym.PART;
+		return id.isEmpty() ? Sym.MIXTURE : Sym.JUNK;
+	}
+
+	private ItemStack reelIcon(Reel reel, int idx, Sym sym) {
+		if (result == Outcome.PROFIT && profitIcon != null && idx == reel.target) return profitIcon;
+		return sym.icon(reel.variant(idx));
 	}
 
 	private void begin(Outcome fixed, boolean isPractice) {
@@ -161,6 +205,8 @@ public final class SlotMachine {
 		queued = null;
 		practice = isPractice;
 		pending = Outcome.FAIL;
+		eval = null;
+		profitIcon = null;
 		creepFallSounded = heartbeatOn = false;
 		lastTickCount = 0;
 		dryBroken = 0;
@@ -196,11 +242,11 @@ public final class SlotMachine {
 				if (pending != Outcome.ALLOY) pending = hit;
 			} else if (!announced) {
 				// Reels already slowing down on a loss: steer them if we still can, else bonus spin after
-				if (result == Outcome.FAIL || (hit == Outcome.ALLOY && result == Outcome.DYE)) {
+				if (result == Outcome.FAIL || result == Outcome.PROFIT || (hit == Outcome.ALLOY && result == Outcome.DYE)) {
 					if (!replan(now(), hit)) queued = hit;
 				}
-			} else if (result == Outcome.FAIL) {
-				// Already said FAILED: take the loss back and spin again for the real result
+			} else if (result == Outcome.FAIL || result == Outcome.PROFIT) {
+				// Already said FAILED (or just PROFIT): take the loss back and spin again for the real result
 				undoFail();
 				begin(hit, false);
 				NucRunClient.chat("§e§lWAIT... §6§lBONUS SPIN!");
@@ -224,7 +270,10 @@ public final class SlotMachine {
 		NucConfig cfg = NucConfig.get();
 		cfg.spins = Math.max(0, cfg.spins - 1);
 		cfg.dryStreak = Math.max(0, cfg.dryStreak - 1);
-		if (cfg.history != null && cfg.history.endsWith("X")) cfg.history = cfg.history.substring(0, cfg.history.length() - 1);
+		if (cfg.history != null && cfg.history.endsWith("P")) cfg.profits = Math.max(0, cfg.profits - 1);
+		if (cfg.history != null && (cfg.history.endsWith("X") || cfg.history.endsWith("P"))) {
+			cfg.history = cfg.history.substring(0, cfg.history.length() - 1);
+		}
 		cfg.save();
 	}
 
@@ -259,6 +308,7 @@ public final class SlotMachine {
 		switch (out) {
 			case ALLOY -> land[0] = land[1] = land[2] = Sym.ALLOY;
 			case DYE -> land[0] = land[1] = land[2] = Sym.DYE;
+			case PROFIT -> land[0] = land[1] = land[2] = profitSym();
 			default -> {
 				if (rng.nextFloat() < 0.4f) {
 					// Near miss: two jackpots, the third stops one short
@@ -301,7 +351,8 @@ public final class SlotMachine {
 
 	private void announce(float t) {
 		announced = true;
-		if (queued != null && !practice && (result == Outcome.FAIL || (queued == Outcome.ALLOY && result == Outcome.DYE))) {
+		if (queued != null && !practice && (result == Outcome.FAIL || (queued != Outcome.PROFIT && result == Outcome.PROFIT)
+				|| (queued == Outcome.ALLOY && result == Outcome.DYE))) {
 			Outcome q = queued;
 			begin(q, false);
 			NucRunClient.chat("§e§lWAIT... §6§lBONUS SPIN!");
@@ -329,12 +380,23 @@ public final class SlotMachine {
 					cfg.pushHistory('D');
 					NucRunClient.chat("§d§lPRAY RNGESUS DROP! " + rainbow("Dye", 0) + " §7(after " + dryBroken + " dry runs)");
 				}
+				case PROFIT -> {
+					cfg.profits++;
+					cfg.dryStreak++;
+					cfg.bestDryStreak = Math.max(cfg.bestDryStreak, cfg.dryStreak);
+					cfg.pushHistory('P');
+					if (eval != null) NucRunClient.chat("§a§lPROFIT! §6+" + Prices.coins(eval.profit()) + " coins §7(loot §6"
+							+ Prices.coins(eval.value()) + "§7, cost §c" + Prices.coins(eval.cost()) + "§7)");
+				}
 				default -> {
 					cfg.dryStreak++;
 					cfg.bestDryStreak = Math.max(cfg.bestDryStreak, cfg.dryStreak);
 					cfg.pushHistory('X');
+					if (eval != null && eval.priced()) NucRunClient.chat("§c§lLOSS §c" + Prices.coins(eval.profit()) + " coins §7(loot §6"
+							+ Prices.coins(eval.value()) + "§7, cost §c" + Prices.coins(eval.cost()) + "§7)");
 				}
 			}
+			if (eval != null && eval.priced()) cfg.totalProfit += Math.round(eval.profit());
 			cfg.save();
 		}
 		if (hidden) return;
@@ -344,6 +406,10 @@ public final class SlotMachine {
 	}
 
 	private void startWinShow(float t) {
+		if (result == Outcome.PROFIT) {
+			startProfitShow(t);
+			return;
+		}
 		boolean alloy = result == Outcome.ALLOY;
 		// Fanfare on trumpet + bell: C E G C' ... C'(held)  (note-block pitch = 2^((n-12)/12))
 		int[] notes = {6, 10, 13, 18};
@@ -367,6 +433,19 @@ public final class SlotMachine {
 		fountainUntil = t + 2.2f;
 		nextFirework = t + 0.3f;
 		confettiRain(alloy ? 120 : 150);
+	}
+
+	/** A smaller win: cash register, a happy arpeggio and a short coin fountain. */
+	private void startProfitShow(float t) {
+		int[] notes = {6, 10, 13, 18, 22};
+		for (int i = 0; i < notes.length; i++) cue(t + i * 0.08f, SoundEvents.NOTE_BLOCK_PLING, 0.6f, notePitch(notes[i]));
+		cue(t, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.8f, 1.2f);
+		cue(t + 0.45f, SoundEvents.PLAYER_LEVELUP, 0.6f, 1.3f);
+		if (NucConfig.get().ogStyle()) {
+			for (int i = 0; i < 5; i++) cue(t + 0.4f + i * 0.08f, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.3f, 0.9f + i * 0.12f);
+		}
+		fountainUntil = t + 1.2f;
+		confettiRain(50);
 	}
 
 	private void startFailShow(float t) {
@@ -531,6 +610,7 @@ public final class SlotMachine {
 			int rgb;
 			if (!announced) rgb = 0xFFE9A0;                                  // anticipation: soft gold
 			else if (result == Outcome.DYE) rgb = hueRgb(i / (float) n + t * 0.2f); // dye: rainbow
+			else if (result == Outcome.PROFIT) rgb = i % 2 == 0 ? 0x55FF55 : 0xC8FFC8;  // profit: green
 			else rgb = i % 2 == 0 ? 0xFFD700 : 0xFFF6C8;                       // alloy: gold
 			int a1 = (int) (strength * (i % 2 == 0 ? 60 : 38));
 			int a2 = (int) (strength * (i % 2 == 0 ? 35 : 20));
@@ -562,7 +642,8 @@ public final class SlotMachine {
 		}
 
 		// Body: chrome frame, deep purple shell
-		int frame = won ? (result == Outcome.ALLOY ? lerpColor(0xFFFFD700, 0xFFFFF4B0, pulse(t, 6f)) : 0xFF000000 | hueRgb(t * 0.8f))
+		int frame = won ? (result == Outcome.ALLOY ? lerpColor(0xFFFFD700, 0xFFFFF4B0, pulse(t, 6f))
+				: result == Outcome.PROFIT ? lerpColor(0xFF33CC33, 0xFFAAFFAA, pulse(t, 6f)) : 0xFF000000 | hueRgb(t * 0.8f))
 				: lerpColor(0xFF6A1FB8, 0xFF9B45F0, pulse(t, 2f));
 		if (failed) frame = lerpColor(frame, 0xFF3A2A44, clamp01(winSince / 0.6f));
 		g.fill(-4, -4, w + 4, h + 4, 0xFF15081F);
@@ -634,7 +715,8 @@ public final class SlotMachine {
 
 			if (won) {
 				float p = pulse(t, 8f);
-				int glow = result == Outcome.ALLOY ? lerpColor(0x50FFAA00, 0xC0FFD700, p) : (((int) (0x50 + 0x70 * p)) << 24) | hueRgb(t * 0.7f + i * 0.2f);
+				int glow = result == Outcome.ALLOY ? lerpColor(0x50FFAA00, 0xC0FFD700, p) : result == Outcome.PROFIT ? lerpColor(0x5033CC33, 0xC077FF77, p)
+						: (((int) (0x50 + 0x70 * p)) << 24) | hueRgb(t * 0.7f + i * 0.2f);
 				g.fill(rx, REEL_MID - 11, rx + REEL_W, REEL_MID + 11, glow);
 			}
 
@@ -660,7 +742,7 @@ public final class SlotMachine {
 				if (trailA > 4) g.fill(-8, -5, 8, 11, (trailA << 24) | (sym.color & 0xFFFFFF));
 				g.pose().scale(sc, sc * squash * stretch);
 				g.pose().translate(-8f, -8f);
-				g.item(sym.icon(reel.variant(base + k)), 0, 0);
+				g.item(reelIcon(reel, base + k, sym), 0, 0);
 				g.pose().popMatrix();
 			}
 			g.disableScissor();
@@ -687,7 +769,8 @@ public final class SlotMachine {
 		int col;
 		if (!announced) col = lerpColor(0xB0FF3333, 0xFFFF6666, pulse(t, 3f + tension * 10f));
 		else if (result == Outcome.FAIL) col = 0xFF992222;
-		else col = result == Outcome.ALLOY ? lerpColor(0xFFFFD700, 0xFFFFFFFF, pulse(t, 10f)) : 0xFF000000 | hueRgb(t);
+		else col = result == Outcome.ALLOY ? lerpColor(0xFFFFD700, 0xFFFFFFFF, pulse(t, 10f))
+				: result == Outcome.PROFIT ? lerpColor(0xFF33CC33, 0xFFFFFFFF, pulse(t, 10f)) : 0xFF000000 | hueRgb(t);
 		for (int r = 0; r < 4; r++) {
 			g.fill(GAP - 6 + r, REEL_MID - 3 + r, GAP - 5 + r, REEL_MID + 4 - r, col);
 			g.fill(PANEL_W - GAP + 5 - r, REEL_MID - 3 + r, PANEL_W - GAP + 6 - r, REEL_MID + 4 - r, col);
@@ -755,11 +838,13 @@ public final class SlotMachine {
 			float a = clamp01((winSince - 0.75f) / 0.3f);
 			if (a > 0.02f) {
 				int al = Math.max(5, (int) (a * 255)) << 24;
-				String sub = result == Outcome.ALLOY ? "§lDIVAN'S ALLOY" : rainbow("DYE DROP", t);
-				int col = result == Outcome.ALLOY ? lerpColor(0xFFFFAA00, 0xFFFFFF77, pulse(t, 7f)) : 0xFFFFFFFF;
+				String sub = result == Outcome.ALLOY ? "§lDIVAN'S ALLOY" : result == Outcome.PROFIT
+						? "§l+" + (eval == null ? "?" : Prices.coins(eval.profit())) + " COINS" : rainbow("DYE DROP", t);
+				int col = result == Outcome.ALLOY ? lerpColor(0xFFFFAA00, 0xFFFFFF77, pulse(t, 7f))
+						: result == Outcome.PROFIT ? lerpColor(0xFF55FF55, 0xFFFFFF77, pulse(t, 7f)) : 0xFFFFFFFF;
 				g.centeredText(font, sub, cx, STATUS_Y + 17, (col & 0xFFFFFF) | al);
 				// the real prize item, bobbing either side of its name
-				ItemStack prize = (result == Outcome.ALLOY ? Sym.ALLOY : Sym.DYE).icon(0);
+				ItemStack prize = prizeIcon();
 				int half = font.width(sub) / 2 + 12;
 				for (int side = -1; side <= 1; side += 2) {
 					float bob = (float) Math.sin(t * 5f + side) * 2f;
@@ -792,7 +877,7 @@ public final class SlotMachine {
 
 	/** J-A-C-K-P-O-T-! slam in one letter at a time. */
 	private void drawJackpotLetters(GuiGraphicsExtractor g, Font font, int cx, int y, float since, float t) {
-		String word = "JACKPOT!";
+		String word = result == Outcome.PROFIT ? "PROFIT!" : "JACKPOT!";
 		float scale = 2f;
 		int total = 0;
 		for (char c : word.toCharArray()) total += font.width("§l" + c);
@@ -805,6 +890,7 @@ public final class SlotMachine {
 				float slam = 1f + 2.2f * (1f - easeOutCubic(clamp01(ls / 0.16f)));
 				float wave = (float) Math.sin(t * 8f - i * 0.7f) * 1.5f * clamp01((ls - 0.3f) * 3f);
 				int col = result == Outcome.ALLOY ? lerpColor(0xFFFFAA00, 0xFFFFFF88, pulse(t * 1.3f - i * 0.15f, 6f))
+						: result == Outcome.PROFIT ? lerpColor(0xFF33DD33, 0xFFCCFFAA, pulse(t * 1.3f - i * 0.15f, 6f))
 						: 0xFF000000 | hueRgb(i / 8f + t * 0.6f);
 				g.pose().pushMatrix();
 				g.pose().translate(x + cw / 2f, y + wave);
@@ -865,7 +951,7 @@ public final class SlotMachine {
 		int x = (PANEL_W - (n * pip + (n - 1) * spacing)) / 2;
 		for (int i = 0; i < n; i++) {
 			char c = h.charAt(i);
-			int col = c == 'A' ? 0xFFFFAA00 : c == 'D' ? 0xFFFF55FF : 0xFF552222;
+			int col = c == 'A' ? 0xFFFFAA00 : c == 'D' ? 0xFFFF55FF : c == 'P' ? 0xFF55FF55 : 0xFF552222;
 			g.fill(x, y, x + pip, y + pip, 0xFF000000);
 			g.fill(x + 1, y + 1, x + pip - 1, y + pip - 1, col);
 			x += pip + spacing;
@@ -887,6 +973,7 @@ public final class SlotMachine {
 			DyeColor.PURPLE, DyeColor.BLUE, DyeColor.LIGHT_BLUE, DyeColor.CYAN, DyeColor.LIME};
 	private static final Map<DyeColor, ItemStack> PANES = new HashMap<>();
 	private static final ItemStack BARRIER = new ItemStack(Items.BARRIER);
+	private static final ItemStack PROFIT_ICON = new ItemStack(Items.GOLD_INGOT);
 
 	private static ItemStack pane(DyeColor c) {
 		return PANES.computeIfAbsent(c, k -> new ItemStack(Items.STAINED_GLASS_PANE.pick(k)));
@@ -912,7 +999,7 @@ public final class SlotMachine {
 		if (win) {
 			for (int i = 3; i >= 0; i--) {
 				int a = (int) ((0x50 - i * 0x10) * clamp01(winSince * 3f));
-				int rgb = result == Outcome.ALLOY ? 0xFFC800 : hueRgb(t * 0.5f + i * 0.1f);
+				int rgb = result == Outcome.ALLOY ? 0xFFC800 : result == Outcome.PROFIT ? 0x44DD44 : hueRgb(t * 0.5f + i * 0.1f);
 				g.fill(-3 - i * 3, -3 - i * 3, OG_W + 3 + i * 3, OG_H + 3 + i * 3, (a << 24) | rgb);
 			}
 		} else if (tension > 0.05f) {
@@ -925,7 +1012,7 @@ public final class SlotMachine {
 		g.blit(RenderPipelines.GUI_TEXTURED, CHEST_BG, 0, OG_ROWS * 18 + 17, 0f, 215f, OG_W, 7, 256, 256);
 
 		g.text(font, "Nucleus Slots", 8, 6, 0xFF404040, false);
-		String right = win ? (result == Outcome.ALLOY ? "§6§lJACKPOT!" : rainbow("JACKPOT!", t))
+		String right = win ? (result == Outcome.ALLOY ? "§6§lJACKPOT!" : result == Outcome.PROFIT ? "§2§lPROFIT!" : rainbow("JACKPOT!", t))
 				: fail ? "§4§lFAILED" : tension > 0.05f ? ((int) (t * 6) % 2 == 0 ? "§c§lONE MORE!" : "§6§lONE MORE!")
 				: practice ? "§8Practice" : "";
 		if (!right.isEmpty()) g.text(font, right, OG_W - 8 - font.width(right), 6, 0xFFFFFFFF, false);
@@ -940,6 +1027,7 @@ public final class SlotMachine {
 				if (win) {
 					st = pane(result == Outcome.ALLOY
 							? ((int) (t * 8 + r + c) % 2 == 0 ? DyeColor.YELLOW : DyeColor.ORANGE)
+							: result == Outcome.PROFIT ? ((int) (t * 8 + r + c) % 2 == 0 ? DyeColor.LIME : DyeColor.GREEN)
 							: MARQUEE[Math.floorMod((int) (t * 12) + r + c, MARQUEE.length)]);
 				} else if (fail) {
 					boolean wiped = winSince > r * 0.08f;
@@ -982,7 +1070,7 @@ public final class SlotMachine {
 				g.pose().translate(x + 8f, y + 8f);
 				g.pose().scale(sc, sc * stretch);
 				g.pose().translate(-8f, -8f);
-				g.item(sym.icon(reel.variant(base + k)), 0, 0);
+				g.item(reelIcon(reel, base + k, sym), 0, 0);
 				g.pose().popMatrix();
 			}
 			g.disableScissor();
@@ -1001,10 +1089,11 @@ public final class SlotMachine {
 
 		// ---- win: the prize floods the menu, slot by slot from the centre out
 		if (win) {
-			ItemStack prize = (result == Outcome.ALLOY ? Sym.ALLOY : Sym.DYE).icon(0);
+			ItemStack prize = prizeIcon();
 			for (int r = 0; r < OG_REEL_ROWS; r++) {
 				for (int c = 0; c < 9; c++) {
 					if (isReelCol(c) && r == OG_PAY_ROW) continue;
+					if (result == Outcome.PROFIT && r != OG_PAY_ROW) continue; // a profit fills the pay line, a jackpot the whole menu
 					float d = (float) Math.hypot(c - 4, (r - OG_PAY_ROW) * 1.2f);
 					float since = winSince - 0.35f - d * 0.07f;
 					if (since <= 0) continue;
@@ -1031,7 +1120,7 @@ public final class SlotMachine {
 			if (idx < 0 || idx >= h.length()) st = pane(DyeColor.GRAY);
 			else {
 				char ch = h.charAt(idx);
-				st = ch == 'A' ? Sym.ALLOY.icon(0) : ch == 'D' ? Sym.DYE.icon(0) : BARRIER;
+				st = ch == 'A' ? Sym.ALLOY.icon(0) : ch == 'D' ? Sym.DYE.icon(0) : ch == 'P' ? PROFIT_ICON : BARRIER;
 			}
 			float sc = 1f;
 			if (c == 8 && n > 0 && announced && !practice && winSince >= 0) sc = easeOutBack(clamp01(winSince / 0.3f), 2.5f);
@@ -1082,9 +1171,23 @@ public final class SlotMachine {
 			if (!practice && dryBroken > 0) lines.add("§7Dry streak broken: §c" + dryBroken + " §7runs");
 			lines.add("");
 			lines.add("§d§lPRAY RNGESUS DROP");
+		} else if (result == Outcome.PROFIT) {
+			lines.add("§a§lPROFIT! §6+" + (eval == null ? "?" : Prices.coins(eval.profit())) + " coins");
+			if (eval != null) {
+				lines.add("§7Loot value: §6" + Prices.coins(eval.value()));
+				lines.add("§7Run cost: §c-" + Prices.coins(eval.cost()));
+				if (eval.topName() != null) lines.add("§7Best drop: §9" + eval.topName());
+			}
+			lines.add("");
+			lines.add(rngMeter(cfg.dryStreak));
 		} else {
 			lines.add("§c§lGAMBA FAILED");
-			lines.add("§7You got: §9Gemstone Mixture");
+			if (eval != null && eval.priced()) {
+				lines.add("§7Loot §6" + Prices.coins(eval.value()) + " §7- cost §c" + Prices.coins(eval.cost())
+						+ " §7= §c" + Prices.coins(eval.profit()));
+			} else if (!practice) {
+				lines.add("§8(no bazaar prices yet)");
+			}
 			lines.add((nearMiss ? "§c" : "§7") + failLine);
 			lines.add("");
 			lines.add(rngMeter(cfg.dryStreak));
@@ -1105,6 +1208,11 @@ public final class SlotMachine {
 			ly += i == 0 ? 12 : 10;
 		}
 		g.pose().popMatrix();
+	}
+
+	private ItemStack prizeIcon() {
+		if (result == Outcome.PROFIT) return profitIcon != null ? profitIcon : PROFIT_ICON;
+		return (result == Outcome.ALLOY ? Sym.ALLOY : Sym.DYE).icon(0);
 	}
 
 	private static String colorCode(Sym s) {
@@ -1226,6 +1334,7 @@ public final class SlotMachine {
 			return dyes[rng.nextInt(dyes.length)];
 		}
 		if (result == Outcome.ALLOY && rng.nextInt(3) == 0) return SkyItems.DIVAN_ALLOY.get();
+		if (result == Outcome.PROFIT && profitIcon != null && rng.nextInt(4) == 0) return profitIcon;
 		return rng.nextInt(4) == 0 ? new ItemStack(Items.GOLD_INGOT) : COIN;
 	}
 
@@ -1250,7 +1359,7 @@ public final class SlotMachine {
 				particles.add(p);
 			}
 		}
-		if (fountainUntil > 0 && t < fountainUntil + 0.6f && t >= nextFirework) {
+		if (fountainUntil > 0 && result != Outcome.PROFIT && t < fountainUntil + 0.6f && t >= nextFirework) {
 			nextFirework = t + 0.35f + rng.nextFloat() * 0.35f;
 			firework(rng.nextFloat() * sw, 20 + rng.nextFloat() * sh * 0.45f);
 		}

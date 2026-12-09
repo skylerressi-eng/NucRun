@@ -31,7 +31,8 @@ public final class RunTracker {
 	// Player / channel chat on Hypixel arrives as server messages too: "[MVP+] Name: msg", "Party > ...: msg", "From ...: msg"
 	private static final Pattern PLAYER_CHAT = Pattern.compile("^(?:Party|Guild|Officer|Co-op) >|^(?:From|To) |: ");
 	// Real format (matches SkyHanni): header, one 4-space-indented line per reward, then a ▬▬▬ divider
-	private static final Pattern LOOT_BUNDLE = Pattern.compile("CRYSTAL NUCLEUS LOOT BUNDLE", Pattern.CASE_INSENSITIVE);
+	// Must start the line: Hypixel sends "  CRYSTAL NUCLEUS LOOT BUNDLE"; an echoed command or error message containing the words won't count
+	private static final Pattern LOOT_BUNDLE = Pattern.compile("^\\s*CRYSTAL NUCLEUS LOOT BUNDLE\\b", Pattern.CASE_INSENSITIVE);
 	private static final Pattern LOOT_END = Pattern.compile("^▬{20,}$");
 	private static final long LOOT_TIMEOUT_MS = 3000;
 
@@ -174,7 +175,7 @@ public final class RunTracker {
 		NucConfig cfg = NucConfig.get();
 		cfg.logRun(new NucConfig.RunRecord(lootStarted, pendingRunTime, new java.util.ArrayList<>(loot), new java.util.HashMap<>(pendingSplits)));
 		cfg.save();
-		SlotMachine.INSTANCE.lootComplete();
+		SlotMachine.INSTANCE.lootComplete(Prices.INSTANCE.evaluate(loot));
 	}
 
 	public boolean readingLoot() { return inLoot; }
@@ -254,6 +255,7 @@ public final class RunTracker {
 	// ------------------------------------------------------------------ tab list
 
 	public void tick(Minecraft mc) {
+		Prices.INSTANCE.tick();
 		if (inLoot && System.currentTimeMillis() - lootStarted > LOOT_TIMEOUT_MS) finishLoot();
 		if (--tabCooldown > 0) return;
 		tabCooldown = 20;

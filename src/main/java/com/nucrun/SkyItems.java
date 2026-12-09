@@ -140,6 +140,25 @@ final class SkyItems {
 		return new Icon("uncategorized/" + name + "_crystal", skin, Items.AMETHYST_CLUSTER, false);
 	}
 
+	private static final java.util.Map<String, Icon> BY_ID = new java.util.HashMap<>();
+
+	static {
+		BY_ID.put("DIVAN_ALLOY", DIVAN_ALLOY);
+		BY_ID.put("GEMSTONE_MIXTURE", GEMSTONE_MIXTURE);
+		BY_ID.put("MITHRIL_ORE", MITHRIL);
+		BY_ID.put("JUNGLE_KEY", JUNGLE_KEY);
+		BY_ID.put("SLUDGE_JUICE", SLUDGE_JUICE);
+		BY_ID.put("TREASURITE", TREASURITE);
+		String[] gems = {"JADE", "AMBER", "AMETHYST", "SAPPHIRE", "TOPAZ", "RUBY"};
+		for (int i = 0; i < gems.length; i++) BY_ID.put("FLAWLESS_" + gems[i] + "_GEM", GEMS[i]);
+		for (int i = 0; i < Prices.ROBOT_PARTS.length; i++) BY_ID.put(Prices.ROBOT_PARTS[i], PARTS[i]);
+	}
+
+	/** The icon for a SkyBlock item id, or null if we don't have art for it. */
+	static Icon byId(String id) {
+		return id == null ? null : BY_ID.get(id);
+	}
+
 	/** True once Hypixel's pack is providing the real textures. */
 	static boolean packLoaded() {
 		return DIVAN_ALLOY.real();

@@ -135,7 +135,7 @@ public class NucRunScreen extends Screen {
 		int px = leftX + 6;
 		for (int i = 0; i < hist.length(); i++) {
 			char c = hist.charAt(i);
-			int col = c == 'A' ? 0xFFFFAA00 : c == 'D' ? 0xFFFF55FF : 0xFF663333;
+			int col = c == 'A' ? 0xFFFFAA00 : c == 'D' ? 0xFFFF55FF : c == 'P' ? 0xFF55FF55 : 0xFF663333;
 			g.fill(px, y, px + 7, y + 7, 0xFF000000);
 			g.fill(px + 1, y + 1, px + 6, y + 6, col);
 			px += 9;

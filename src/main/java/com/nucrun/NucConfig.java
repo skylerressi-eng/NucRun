@@ -37,6 +37,12 @@ public class NucConfig {
 	public float slotScale = 1f;
 	/** "og" = SkyBlock chest menu, "casino" = the slot-machine cabinet. */
 	public String slotStyle = "og";
+	/** Run cost: "parts" (Jungle Key + 6 robot parts), "apparatus" (Key + Precursor Apparatus), "key" or "none". */
+	public String costMode = "parts";
+	/** If above 0, a fixed run cost in coins that overrides costMode. */
+	public long fixedCost = 0;
+	public int profits;
+	public long totalProfit;
 
 	public boolean ogStyle() {
 		return !"casino".equals(slotStyle);

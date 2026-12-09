@@ -14,7 +14,8 @@ A Fabric mod for Minecraft **26.2** that's built for Crystal Nucleus runs in Hyp
   - **Casino style**: the slot-machine cabinet. Switch with `/nucrun style`.
   - **Divan's Alloy** drops: all 3 reels land on Alloy and you get a JACKPOT.
   - **Dye** drops: all 3 reels land on Dye and you get a JACKPOT.
-  - Anything else (Gemstone Mixture, etc.): the reels miss and it says **FAILED**. Sometimes it's a near miss where 2 jackpots line up and the third slides just past.
+  - **Profitable run**: all 3 reels land on your best drop (e.g. a Flawless Jade Gemstone) and it says **PROFIT!** with the coins you made. Loot is valued at bazaar instant-sell prices from Hypixel's public API. The run cost is a Jungle Key plus the 6 robot parts at instant-buy (SkyHanni's convention); change it with `/nucrun cost`.
+  - **Losing run** (loot worth less than the cost): the reels miss and it says **FAILED**, with the loss. Sometimes it's a near miss where 2 jackpots line up and the third slides just past.
   - It has a lever pull, motion-blurred reels, a drum roll when two jackpots line up, flying coins, confetti, screen shake, a dry-streak counter, your last 12 spins and some salty messages when you lose.
   - The reels show the **real SkyBlock items**: Divan's Alloy, Gemstone Mixture, the Flawless gems, all 6 robot parts, Sludge Juice, Treasurite, Mithril and the Jungle Key. The HUD shows the real crystals. These are SkyBlock's own head textures, loaded from Mojang's skin server, so they show up everywhere. If Hypixel's resource pack is loaded, the mod uses the pack's newer models instead. Dyes use the vanilla dye.
   - The reels spin fast (30 symbols a second) and stop one by one. When two jackpots line up, the last reel spins for an extra 3 seconds.
@@ -29,7 +30,8 @@ The HUD only shows in the Crystal Hollows. It reads the `Area:` line in the tab 
 |---|---|
 | `/nucrun start` / `stop` / `reset` | Control the timer and crystals by hand |
 | `/nucrun complete` | Count a run by hand (also spins) |
-| `/nucrun spin [alloy\|dye\|fail]` | Test the slot machine (doesn't count in your stats) |
+| `/nucrun spin [alloy\|dye\|profit\|fail]` | Test the slot machine (doesn't count in your stats) |
+| `/nucrun cost [parts\|apparatus\|key\|none\|<coins>]` | What one run costs: a run worth less than this says FAILED |
 | `/nucrun style [og\|casino]` | OG SkyBlock menu or casino cabinet |
 | `/nucrun hud` / `anywhere` / `slots` / `sounds` | Toggle features on and off |
 | `/nucrun pos <x> <y>` | Move the HUD |

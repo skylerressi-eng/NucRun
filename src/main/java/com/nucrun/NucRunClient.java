@@ -70,7 +70,23 @@ public class NucRunClient implements ClientModInitializer {
 						.executes(c -> spin(SlotMachine.Outcome.FAIL))
 						.then(literal("alloy").executes(c -> spin(SlotMachine.Outcome.ALLOY)))
 						.then(literal("dye").executes(c -> spin(SlotMachine.Outcome.DYE)))
+						.then(literal("profit").executes(c -> {
+							SlotMachine.INSTANCE.practiceProfit();
+							return 1;
+						}))
 						.then(literal("fail").executes(c -> spin(SlotMachine.Outcome.FAIL))))
+				.then(literal("cost")
+						.executes(c -> showCost(c.getSource()))
+						.then(literal("parts").executes(c -> setCost(c.getSource(), "parts")))
+						.then(literal("apparatus").executes(c -> setCost(c.getSource(), "apparatus")))
+						.then(literal("key").executes(c -> setCost(c.getSource(), "key")))
+						.then(literal("none").executes(c -> setCost(c.getSource(), "none")))
+						.then(argument("coins", com.mojang.brigadier.arguments.LongArgumentType.longArg(1)).executes(c -> {
+							NucConfig cfg = NucConfig.get();
+							cfg.fixedCost = com.mojang.brigadier.arguments.LongArgumentType.getLong(c, "coins");
+							cfg.save();
+							return showCost(c.getSource());
+						})))
 				.then(toggle("hud", "Tracker HUD", v -> NucConfig.get().hudEnabled = v, () -> NucConfig.get().hudEnabled))
 				.then(toggle("anywhere", "Show HUD outside Crystal Hollows", v -> NucConfig.get().onlyInCrystalHollows = !v, () -> !NucConfig.get().onlyInCrystalHollows))
 				.then(toggle("slots", "Slot machine", v -> NucConfig.get().slotMachineEnabled = v, () -> NucConfig.get().slotMachineEnabled))
@@ -124,6 +140,8 @@ public class NucRunClient implements ClientModInitializer {
 					old.dryStreak = 0;
 					old.bestDryStreak = 0;
 					old.history = "";
+					old.profits = 0;
+					old.totalProfit = 0;
 					old.runs.clear();
 					old.save();
 					RunTracker.INSTANCE.resetSession();
@@ -142,6 +160,26 @@ public class NucRunClient implements ClientModInitializer {
 		});
 	}
 
+	private static int setCost(FabricClientCommandSource src, String mode) {
+		NucConfig cfg = NucConfig.get();
+		cfg.costMode = mode;
+		cfg.fixedCost = 0;
+		cfg.save();
+		return showCost(src);
+	}
+
+	private static int showCost(FabricClientCommandSource src) {
+		NucConfig cfg = NucConfig.get();
+		String what = cfg.fixedCost > 0 ? "fixed" : switch (cfg.costMode == null ? "parts" : cfg.costMode) {
+			case "apparatus" -> "Jungle Key + Precursor Apparatus";
+			case "key" -> "Jungle Key only";
+			case "none" -> "free";
+			default -> "Jungle Key + 6 robot parts";
+		};
+		String price = Prices.INSTANCE.ready() ? "§6" + Prices.coins(Prices.INSTANCE.runCost()) : "§8(prices still loading)";
+		return ok(src, "Run cost: §f" + what + " §7= " + price + " §7(a run under this says FAILED)");
+	}
+
 	private static int spin(SlotMachine.Outcome outcome) {
 		SlotMachine.INSTANCE.practiceSpin(outcome);
 		return 1;
@@ -158,12 +196,13 @@ public class NucRunClient implements ClientModInitializer {
 				"§f/nucrun §7- open the dashboard (stats, chart, settings, move HUD)",
 				"§f/nucrun start|stop|reset §7- manual timer / crystal control",
 				"§f/nucrun complete §7- count a run by hand (also spins)",
-				"§f/nucrun spin [alloy|dye|fail] §7- test the slot machine (doesn't count in stats)",
+				"§f/nucrun spin [alloy|dye|profit|fail] §7- test the slot machine (doesn't count in stats)",
 				"§f/nucrun hud|anywhere|slots|sounds §7- toggles",
 				"§f/nucrun pos <x> <y> §7- move the HUD",
 				"§f/nucrun scale <0.5-3> §7- resize the HUD",
 				"§f/nucrun slotscale <0.5-2.5> §7- resize the slot machine",
 				"§f/nucrun style [og|casino] §7- OG SkyBlock menu or casino cabinet",
+				"§f/nucrun cost [parts|apparatus|key|none|<coins>] §7- what a run costs (FAILED = under this)",
 				"§f/nucrun skip §7- hide the current spin (still counts)",
 				"§f/nucrun stats|resetstats"
 		};
@@ -180,6 +219,8 @@ public class NucRunClient implements ClientModInitializer {
 		src.sendFeedback(Component.literal("§7Best: §a" + best + " §7Average: §e" + avg));
 		src.sendFeedback(Component.literal("§7Spins: §f" + cfg.spins + " §7Alloys: §6" + cfg.alloys + " §7Dyes: §d" + cfg.dyes));
 		src.sendFeedback(Component.literal("§7Dry streak: §c" + cfg.dryStreak + " §7(worst " + cfg.bestDryStreak + ")"));
+		src.sendFeedback(Component.literal("§7Profit runs: §a" + cfg.profits + " §7Total profit: "
+				+ (cfg.totalProfit >= 0 ? "§6+" : "§c") + Prices.coins(cfg.totalProfit)));
 		return 1;
 	}
 

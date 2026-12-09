@@ -182,7 +182,7 @@ public final class TrackerHud {
 		int px = PAD;
 		for (int i = 0; i < hist.length(); i++) {
 			char ch = hist.charAt(i);
-			int col = ch == 'A' ? 0xFFFFAA00 : ch == 'D' ? 0xFFFF55FF : 0xFF663333;
+			int col = ch == 'A' ? 0xFFFFAA00 : ch == 'D' ? 0xFFFF55FF : ch == 'P' ? 0xFF55FF55 : 0xFF663333;
 			g.fill(px, y + 1, px + 5, y + 6, col);
 			px += 7;
 		}
