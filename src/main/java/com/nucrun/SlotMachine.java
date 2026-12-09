@@ -35,24 +35,29 @@ public final class SlotMachine {
 	public enum Outcome { ALLOY, DYE, FAIL }
 
 	enum Sym {
-		ALLOY("Alloy", new ItemStack(Items.HEART_OF_THE_SEA), 0xFFFFAA00, 1),
-		DYE("Dye", new ItemStack(Items.DYE.magenta()), 0xFFFF55FF, 1),
-		MIXTURE("Mixture", new ItemStack(Items.AMETHYST_SHARD), 0xFFAA55FF, 6),
-		GEM("Gem", new ItemStack(Items.EMERALD), 0xFF55FF55, 6),
-		MITHRIL("Mithril", new ItemStack(Items.PRISMARINE_CRYSTALS), 0xFF55FFFF, 6),
-		PART("Part", new ItemStack(Items.REPEATER), 0xFFFF5555, 5),
-		JUNK("Junk", new ItemStack(Items.COAL), 0xFFAAAAAA, 5);
+		ALLOY("Alloy", 0xFFFFAA00, 1, SkyItems.DIVAN_ALLOY),
+		DYE("Dye", 0xFFFF55FF, 1, SkyItems.DYE),
+		MIXTURE("Mixture", 0xFF5555FF, 6, SkyItems.GEMSTONE_MIXTURE),
+		GEM("Flawless", 0xFF55FF55, 6, SkyItems.GEMS),
+		MITHRIL("Mithril", 0xFF55FFFF, 6, SkyItems.MITHRIL),
+		PART("Part", 0xFFFF5555, 5, SkyItems.PARTS),
+		JUNK("Junk", 0xFFAAAAAA, 5, SkyItems.JUNK);
 
 		final String label;
-		final ItemStack icon;
 		final int color;
 		final int weight;
+		final SkyItems.Icon[] icons;
 
-		Sym(String label, ItemStack icon, int color, int weight) {
+		Sym(String label, int color, int weight, SkyItems.Icon... icons) {
 			this.label = label;
-			this.icon = icon;
 			this.color = color;
 			this.weight = weight;
+			this.icons = icons;
+		}
+
+		/** The real SkyBlock texture for this symbol; fillers vary their item by reel slot. */
+		ItemStack icon(int variant) {
+			return icons[Math.floorMod(variant, icons.length)].get();
 		}
 
 		boolean jackpot() {
@@ -87,11 +92,11 @@ public final class SlotMachine {
 	private static final float LEVER_AT = 0.45f, LEVER_DOWN = 0.18f, LEVER_UP = 0.5f;
 	private static final float REEL_START = 0.7f, REEL_STAGGER = 0.1f, SPIN_UP = 0.35f;
 	private static final float RESOLVE_AT = 1.7f, LOOT_WAIT_MAX = 2.5f;
-	private static final float[] STOP_AT = {2.6f, 3.35f, 4.1f};
-	private static final float SUSPENSE_EXTRA = 2.2f;
+	private static final float[] STOP_AT = {3.5f, 4.7f, 5.9f};
+	private static final float SUSPENSE_EXTRA = 3.0f;
 	private static final float ANNOUNCE_DELAY = 0.12f;
 	private static final float WIN_SHOW = 6.0f, FAIL_SHOW = 4.2f;
-	private static final float SPEED = 15f; // symbols per second at full spin
+	private static final float SPEED = 30f; // symbols per second at full spin
 	private static final float CREEP_DELAY = 0.35f, CREEP_UP = 0.6f, CREEP_HOLD = 0.25f, CREEP_DROP = 0.45f;
 	private static final float CREEP_TOTAL = CREEP_DELAY + CREEP_UP + CREEP_HOLD + CREEP_DROP;
 
@@ -615,7 +620,7 @@ public final class SlotMachine {
 			g.enableScissor(rx, REEL_TOP, rx + REEL_W, REEL_TOP + REEL_H);
 			int base = (int) Math.floor(pos);
 			float frac = pos - base;
-			float stretch = 1f + Math.min(0.6f, vel / 26f);
+			float stretch = 1f + Math.min(0.9f, vel / 34f);
 			int trailA = (int) (Math.min(1f, vel / SPEED) * 60);
 			for (int k = -3; k <= 3; k++) {
 				float theta = (k - frac) * DRUM_STEP;
@@ -633,7 +638,7 @@ public final class SlotMachine {
 				if (trailA > 4) g.fill(-8, -5, 8, 11, (trailA << 24) | (sym.color & 0xFFFFFF));
 				g.pose().scale(sc, sc * squash * stretch);
 				g.pose().translate(-8f, -8f);
-				g.item(sym.icon, 0, 0);
+				g.item(sym.icon(reel.variant(base + k)), 0, 0);
 				g.pose().popMatrix();
 			}
 			g.disableScissor();
@@ -731,6 +736,19 @@ public final class SlotMachine {
 				String sub = result == Outcome.ALLOY ? "§lDIVAN'S ALLOY" : rainbow("DYE DROP", t);
 				int col = result == Outcome.ALLOY ? lerpColor(0xFFFFAA00, 0xFFFFFF77, pulse(t, 7f)) : 0xFFFFFFFF;
 				g.centeredText(font, sub, cx, STATUS_Y + 17, (col & 0xFFFFFF) | al);
+				// the real prize item, bobbing either side of its name
+				ItemStack prize = (result == Outcome.ALLOY ? Sym.ALLOY : Sym.DYE).icon(0);
+				int half = font.width(sub) / 2 + 12;
+				for (int side = -1; side <= 1; side += 2) {
+					float bob = (float) Math.sin(t * 5f + side) * 2f;
+					float ps = 0.6f + 0.4f * easeOutCubic(a);
+					g.pose().pushMatrix();
+					g.pose().translate(cx + side * half, STATUS_Y + 20 + bob);
+					g.pose().scale(ps, ps);
+					g.pose().translate(-8f, -8f);
+					g.item(prize, 0, 0);
+					g.pose().popMatrix();
+				}
 				if (!practice && dryBroken > 0) {
 					g.centeredText(font, "§7Dry streak broken: §c" + dryBroken + " §7runs", cx, STATUS_Y + 28, 0xFFFFFF | al);
 				}
@@ -932,6 +950,7 @@ public final class SlotMachine {
 					new ItemStack(Items.DYE.lime()), new ItemStack(Items.DYE.yellow()), new ItemStack(Items.DYE.pink())};
 			return dyes[rng.nextInt(dyes.length)];
 		}
+		if (result == Outcome.ALLOY && rng.nextInt(3) == 0) return SkyItems.DIVAN_ALLOY.get();
 		return rng.nextInt(4) == 0 ? new ItemStack(Items.GOLD_INGOT) : COIN;
 	}
 
@@ -1142,6 +1161,11 @@ public final class SlotMachine {
 			planned = clunked = creep = false;
 			landed = null;
 			startAt = REEL_START + index * REEL_STAGGER;
+		}
+
+		int variant(int i) {
+			int h = (i * 0x27D4EB2F) ^ (seed * 0x165667B1);
+			return (h ^ (h >>> 13)) & 0xFFFF;
 		}
 
 		Sym symbol(int i) {

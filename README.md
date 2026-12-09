@@ -14,6 +14,8 @@ A Fabric mod for Minecraft **26.2** that's built for Crystal Nucleus runs in Hyp
   - **Dye** drops: all 3 reels land on Dye and you get a JACKPOT.
   - Anything else (Gemstone Mixture, etc.): the reels miss and it says **FAILED**. Sometimes it's a near miss where 2 jackpots line up and the third slides just past.
   - It has a lever pull, motion-blurred reels, a drum roll when two jackpots line up, flying coins, confetti, screen shake, a dry-streak counter, your last 12 spins and some salty messages when you lose.
+  - The reels use **real SkyBlock textures** from Hypixel's resource pack: Divan's Alloy, Gemstone Mixture, Flawless gems, robot parts, Mithril, Sludge Juice and more (enchanted items glow). Without the pack (e.g. in singleplayer) it falls back to vanilla look-alikes. Dyes use the vanilla dye texture, because SkyBlock dyes aren't in Hypixel's item list.
+  - The reels spin fast (30 symbols a second) and stop one by one. When two jackpots line up, the last reel spins for an extra 3 seconds.
   - If the alloy or dye message arrives a moment late, the reels are steered to the right result, or you get a **BONUS SPIN**.
 - Only *your* loot counts. Player, party and guild chat, and "WOW! Someone found…" broadcasts can't fake a run or a jackpot.
 
