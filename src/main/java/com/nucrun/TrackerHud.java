@@ -24,6 +24,8 @@ public final class TrackerHud {
 	private static long lastFrame = 0;
 	/** Right/bottom edge of the HUD on screen last frame (0 when hidden), so the slot machine can dodge it. */
 	static float screenRight = 0, screenBottom = 0;
+	/** Set by the HUD editor so the panel shows even outside the Crystal Hollows. */
+	static boolean forceShow = false;
 
 	public static void render(GuiGraphicsExtractor g) {
 		NucConfig cfg = NucConfig.get();
@@ -34,7 +36,7 @@ public final class TrackerHud {
 		float dt = lastFrame == 0 ? 0f : Math.min(0.1f, (now - lastFrame) / 1e9f);
 		lastFrame = now;
 
-		boolean show = cfg.hudEnabled && (!cfg.onlyInCrystalHollows || rt.inCrystalHollows());
+		boolean show = forceShow || cfg.hudEnabled && (!cfg.onlyInCrystalHollows || rt.inCrystalHollows());
 		visibility = approach(visibility, show ? 1f : 0f, dt, 10f);
 		if (visibility < 0.01f) {
 			shownWidth = -1;

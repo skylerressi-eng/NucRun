@@ -34,7 +34,9 @@ The HUD only shows in the Crystal Hollows. It reads the `Area:` line in the tab 
 ## Install
 
 Requires Fabric Loader 0.20.1+, Fabric API and Java 25.
-Put `nucrun-1.0.0.jar` in your `mods` folder.
+Download [`NucRun.jar`](../../raw/claude/pensive-clarke-cc2mkq/NucRun.jar) and put it in your `mods` folder.
+
+Type `/nucrun` in game to open the dashboard (stats, run-time chart, recent loot, settings, drag-to-move HUD).
 
 ## Build
 

@@ -20,8 +20,9 @@ import java.util.regex.Pattern;
 public final class RunTracker {
 	private static final String NAMES = "(Amber|Amethyst|Jade|Sapphire|Topaz)";
 
-	// Tab widget, e.g. " Jade: ✔ Placed" / " Amber: ✖ Not Found" / " Topaz: ✔ Found"
-	private static final Pattern TAB_LINE = Pattern.compile("^\\s*" + NAMES + ":\\s*[✔✖]?\\s*(Placed|Found|Not Found)\\s*$", Pattern.CASE_INSENSITIVE);
+	// Tab "Crystals:" widget, e.g. " Jade: ✔ Placed" / " Amber: ✖ Not Found" / " Topaz: ✔ Found".
+	// Parsed loosely (name + status word or tick/cross, any order) so small format changes don't break it.
+	private static final Pattern TAB_LINE = Pattern.compile("^\\s*[✔✖]?\\s*" + NAMES + "\\b(?: Crystal)?:?\\s*(.{0,20})$", Pattern.CASE_INSENSITIVE);
 	private static final Pattern TAB_AREA = Pattern.compile("^\\s*Area:\\s*(.+?)\\s*$");
 	// Chat
 	private static final Pattern CRYSTAL_NAME = Pattern.compile(NAMES + " Crystal", Pattern.CASE_INSENSITIVE);
@@ -29,7 +30,10 @@ public final class RunTracker {
 	private static final Pattern FOUND_INLINE = Pattern.compile("(?:found|obtained) (?:the |an? |your )?" + NAMES + " Crystal", Pattern.CASE_INSENSITIVE);
 	// Player / channel chat on Hypixel arrives as server messages too: "[MVP+] Name: msg", "Party > ...: msg", "From ...: msg"
 	private static final Pattern PLAYER_CHAT = Pattern.compile("^(?:Party|Guild|Officer|Co-op) >|^(?:From|To) |: ");
-	private static final Pattern LOOT_BUNDLE = Pattern.compile("(CRYSTAL NUCLEUS LOOT BUNDLE|Crystal Loot Bundle|Nucleus Loot)", Pattern.CASE_INSENSITIVE);
+	// Real format (matches SkyHanni): header, one 4-space-indented line per reward, then a ▬▬▬ divider
+	private static final Pattern LOOT_BUNDLE = Pattern.compile("CRYSTAL NUCLEUS LOOT BUNDLE", Pattern.CASE_INSENSITIVE);
+	private static final Pattern LOOT_END = Pattern.compile("^▬{20,}$");
+	private static final long LOOT_TIMEOUT_MS = 3000;
 
 	private static final long TAB_GRACE_MS = 15_000;
 
@@ -48,6 +52,13 @@ public final class RunTracker {
 	private int sessionRuns = 0;
 	private String area = "";
 	private int tabCooldown = 0;
+
+	// Loot block currently being read
+	private boolean inLoot = false;
+	private long lootStarted = 0;
+	private final java.util.List<String> loot = new java.util.ArrayList<>();
+	private long pendingRunTime = -1;
+	private final Map<String, Long> pendingSplits = new java.util.HashMap<>();
 
 	private RunTracker() {
 		resetCrystals();
@@ -144,11 +155,29 @@ public final class RunTracker {
 			NucRunClient.chat("§d§lNucleus run #" + cfg.totalRuns + " §7done!");
 		}
 		cfg.save();
+		pendingRunTime = runStart != 0 ? lastRunTime : -1;
+		pendingSplits.clear();
+		for (Map.Entry<Crystal, Long> e : splits.entrySet()) pendingSplits.put(e.getKey().display, e.getValue());
 		runStart = 0;
 		resetCrystals();
+		inLoot = true;
+		lootStarted = now;
+		loot.clear();
 		SlotMachine.INSTANCE.spin();
 		return true;
 	}
+
+	/** Loot block finished (divider seen, or timed out): log the run and let the machine stop. */
+	private void finishLoot() {
+		if (!inLoot) return;
+		inLoot = false;
+		NucConfig cfg = NucConfig.get();
+		cfg.logRun(new NucConfig.RunRecord(lootStarted, pendingRunTime, new java.util.ArrayList<>(loot), new java.util.HashMap<>(pendingSplits)));
+		cfg.save();
+		SlotMachine.INSTANCE.lootComplete();
+	}
+
+	public boolean readingLoot() { return inLoot; }
 
 	// ------------------------------------------------------------------ chat
 
@@ -180,6 +209,14 @@ public final class RunTracker {
 		if (LOOT_BUNDLE.matcher(line).find()) {
 			completeRun();
 			return;
+		}
+		if (inLoot) {
+			if (LOOT_END.matcher(line).matches()) {
+				finishLoot();
+			} else if (!line.equalsIgnoreCase("REWARDS") && !line.startsWith("▬")) {
+				loot.add(line);
+			}
+			return; // reward lines are never crystal messages
 		}
 
 		Matcher m = PLACED.matcher(line);
@@ -217,6 +254,7 @@ public final class RunTracker {
 	// ------------------------------------------------------------------ tab list
 
 	public void tick(Minecraft mc) {
+		if (inLoot && System.currentTimeMillis() - lootStarted > LOOT_TIMEOUT_MS) finishLoot();
 		if (--tabCooldown > 0) return;
 		tabCooldown = 20;
 
@@ -240,9 +278,8 @@ public final class RunTracker {
 			m = TAB_LINE.matcher(line);
 			if (m.find()) {
 				Crystal c = Crystal.byName(m.group(1));
-				String st = m.group(2).toLowerCase(Locale.ROOT);
-				Crystal.State s = st.equals("placed") ? Crystal.State.PLACED
-						: st.equals("found") ? Crystal.State.FOUND : Crystal.State.MISSING;
+				Crystal.State s = parseTabState(line);
+				if (s == null) continue;
 				long now = System.currentTimeMillis();
 				// The tab widget lags behind chat by a few seconds:
 				//  - right after a run it still says Placed: don't resurrect the crystals (or restart the timer)
@@ -262,6 +299,17 @@ public final class RunTracker {
 			}
 		}
 		area = newArea;
+	}
+
+	/** Status from a tab line: words win over symbols ("Not Found" contains "Found"). */
+	static Crystal.State parseTabState(String line) {
+		String l = line.toLowerCase(Locale.ROOT);
+		if (l.contains("placed")) return Crystal.State.PLACED;
+		if (l.contains("not found") || l.contains("missing")) return Crystal.State.MISSING;
+		if (l.contains("found")) return Crystal.State.FOUND;
+		if (l.contains("✖")) return Crystal.State.MISSING;
+		if (l.contains("✔")) return Crystal.State.FOUND;
+		return null;
 	}
 
 	// ------------------------------------------------------------------ util

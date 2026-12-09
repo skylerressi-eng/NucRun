@@ -19,12 +19,12 @@ import java.util.Random;
 import java.util.regex.Pattern;
 
 /**
- * The loot slot machine. Spins after every nucleus run.
- * Hit Divan's Alloy -> three alloys line up. Hit a Dye -> three dyes.
- * Anything else -> the reels miss and it says FAILED.
+ * The Nucleus Slots machine. Spins after every nucleus run.
+ * Divan's Alloy -> three alloys line up. A Dye -> three dyes. Anything else -> FAILED.
  *
- * All motion is driven by a high-resolution clock in seconds and drawn with
- * float transforms, so nothing snaps to the GUI pixel grid.
+ * Timeline: coin drops in, lever pull, 3D drum reels spin up, reels stop one by one
+ * (with a heartbeat + zoom when two jackpots line up), then a jackpot show or a fail show.
+ * All motion is driven by a nanosecond clock and drawn with float transforms.
  */
 public final class SlotMachine {
 	public static final SlotMachine INSTANCE = new SlotMachine();
@@ -64,58 +64,60 @@ public final class SlotMachine {
 	private static final String[] FAIL_LINES = {
 			"So close...", "The house always wins.", "One more run. Just one.", "RNGesus is busy.",
 			"Gemstone Mixture moment.", "Next one's the one.", "Skill issue (it's RNG).", "Again. AGAIN.",
-			"It was RIGHT there.", "Divan is laughing at you.", "Mixture. Again.", "Statistically due. Probably."
+			"It was RIGHT there.", "Divan is laughing at you.", "Mixture. Again.", "Statistically due. Probably.",
+			"The machine felt sorry for you. Briefly.", "Have you tried being luckier?", "99% of gamblers quit before the alloy."
+	};
+	private static final String[] NEAR_MISS_LINES = {
+			"IT WAS RIGHT THERE.", "ONE. SYMBOL.", "The reel blinked first.", "That one hurt.", "So. Close."
 	};
 
-	// Layout (GUI pixels)
-	private static final int REEL_W = 40, ROW_H = 22, ROWS = 3, GAP = 6;
-	private static final int PANEL_W = REEL_W * 3 + GAP * 4;
-	private static final int REEL_TOP = 16;
-	private static final int REEL_H = ROW_H * ROWS;
-	private static final int PANEL_H = REEL_TOP + REEL_H + 48;
+	// ---------------------------------------------------------------- layout (GUI px, machine-local)
+	private static final int REEL_W = 44, GAP = 8;
+	private static final int PANEL_W = REEL_W * 3 + GAP * 4;       // 164
+	private static final int SIGN_H = 20;                           // marquee sign above the body
+	private static final int REEL_TOP = 8, REEL_H = 78;
+	private static final int REEL_MID = REEL_TOP + REEL_H / 2;
+	private static final int STATUS_Y = REEL_TOP + REEL_H + 14;    // 100
+	private static final int PANEL_H = 166;
+	private static final float DRUM_R = 40f;                        // drum radius
+	private static final float DRUM_STEP = 0.48f;                   // radians between symbols
 
-	// Timing (seconds after the spin starts)
-	private static final float LEVER_TIME = 0.45f;
-	private static final float SPIN_UP = 0.35f;          // each reel ramps up to speed
-	private static final float REEL_STAGGER = 0.09f;     // reels start slightly apart
-	private static final float RESOLVE_AT = 1.0f;
-	private static final float[] STOP_AT = {1.85f, 2.6f, 3.4f};
-	private static final float SUSPENSE_EXTRA = 1.6f;
-	private static final float ANNOUNCE_DELAY = 0.15f;
-	private static final float RESULT_SHOW = 4.8f;
-	private static final float SPEED = 15f;              // symbols per second at full spin
-	private static final float CREEP_DELAY = 0.35f, CREEP_UP = 0.55f, CREEP_HOLD = 0.2f, CREEP_DROP = 0.4f;
+	// ---------------------------------------------------------------- timeline (seconds)
+	private static final float COIN_TIME = 0.45f;
+	private static final float LEVER_AT = 0.45f, LEVER_DOWN = 0.18f, LEVER_UP = 0.5f;
+	private static final float REEL_START = 0.7f, REEL_STAGGER = 0.1f, SPIN_UP = 0.35f;
+	private static final float RESOLVE_AT = 1.7f, LOOT_WAIT_MAX = 2.5f;
+	private static final float[] STOP_AT = {2.6f, 3.35f, 4.1f};
+	private static final float SUSPENSE_EXTRA = 2.2f;
+	private static final float ANNOUNCE_DELAY = 0.12f;
+	private static final float WIN_SHOW = 6.0f, FAIL_SHOW = 4.2f;
+	private static final float SPEED = 15f; // symbols per second at full spin
+	private static final float CREEP_DELAY = 0.35f, CREEP_UP = 0.6f, CREEP_HOLD = 0.25f, CREEP_DROP = 0.45f;
 	private static final float CREEP_TOTAL = CREEP_DELAY + CREEP_UP + CREEP_HOLD + CREEP_DROP;
 
 	private final Random rng = new Random();
 	private final Reel[] reels = {new Reel(0), new Reel(1), new Reel(2)};
 	private final List<Particle> particles = new ArrayList<>();
+	private final List<Cue> cues = new ArrayList<>();
 
-	private boolean active = false;
-	private boolean resolved = false;
-	private boolean announced = false;
-	private long startNanos;
+	private boolean active, resolved, announced, practice, nearMiss, hidden;
+	private long startNanos, lastFrameNanos;
 	private float finishAt;
-	private Outcome pending = Outcome.FAIL;
-	private Outcome forced = null;
-	private Outcome queued = null;        // jackpot that showed up too late to steer the reels
-	private boolean practice = false;     // /nucrun spin tests don't touch your stats
-	private boolean creepFallSounded = false;
-	private Outcome result = null;
-	private boolean nearMiss = false;
+	private Outcome pending = Outcome.FAIL, forced, queued, result;
 	private String failLine = "";
-	private int lastTickCount = 0;
-	private long lastFrameNanos = 0;
-	private float shakeSeed;
-	private float dodgeX = -1;
+	private int lastTickCount, dryBroken;
+	private float shakeSeed, dodgeX = -1, tension, dim, lastT;
+	private boolean creepFallSounded, heartbeatOn;
+	private float nextHeartbeat, nextFirework, fountainUntil, smokeUntil;
+	private float machineCx = -1, machineCy = 100, machineScale = 1;
 
 	private SlotMachine() {}
 
 	public boolean active() { return active; }
 
-	// ------------------------------------------------------------------ control
+	// ================================================================ control
 
-	/** Start a spin after a nucleus run; outcome is decided by what loot shows up in chat. */
+	/** Start a spin after a nucleus run; outcome is decided by the loot that shows up in chat. */
 	public void spin() {
 		if (!NucConfig.get().slotMachineEnabled) return;
 		begin(null, false);
@@ -126,26 +128,47 @@ public final class SlotMachine {
 		begin(outcome, true);
 	}
 
+	/** /nucrun skip: hide the show. A real spin still finishes in the background so stats stay right. */
+	public void skip() {
+		if (active) hidden = true;
+	}
+
+	/** RunTracker read the whole loot block. */
+	public void lootComplete() {
+		// Nothing to do: resolve() checks RunTracker.readingLoot() each frame.
+	}
+
 	private void begin(Outcome fixed, boolean isPractice) {
 		startNanos = System.nanoTime();
 		lastFrameNanos = 0;
+		lastT = 0;
 		active = true;
-		resolved = false;
-		announced = false;
-		nearMiss = false;
+		hidden = false;
+		resolved = announced = nearMiss = false;
 		result = null;
 		forced = fixed;
 		queued = null;
 		practice = isPractice;
-		creepFallSounded = false;
 		pending = Outcome.FAIL;
+		creepFallSounded = heartbeatOn = false;
 		lastTickCount = 0;
+		dryBroken = 0;
 		dodgeX = -1;
+		machineCx = -1;
+		tension = 0;
+		fountainUntil = smokeUntil = nextFirework = nextHeartbeat = 0;
 		shakeSeed = rng.nextFloat() * 100f;
 		particles.clear();
+		cues.clear();
 		for (Reel r : reels) r.reset(rng.nextInt(100000));
-		play(SoundEvents.UI_BUTTON_CLICK, 0.6f, 0.8f);
-		play(SoundEvents.NOTE_BLOCK_PLING, 0.6f, 1.2f);
+
+		// Intro sounds: coin clink, lever clunk, reels whirring up
+		cue(COIN_TIME - 0.05f, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.7f, 1.7f);
+		cue(COIN_TIME, SoundEvents.NOTE_BLOCK_IRON_XYLOPHONE, 0.6f, 1.8f);
+		cue(LEVER_AT + 0.05f, SoundEvents.LEVER_CLICK, 0.9f, 0.7f);
+		cue(LEVER_AT + LEVER_DOWN, SoundEvents.PISTON_EXTEND, 0.35f, 1.4f);
+		cue(REEL_START, SoundEvents.NOTE_BLOCK_PLING, 0.5f, 0.9f);
+		cue(REEL_START + 0.1f, SoundEvents.NOTE_BLOCK_PLING, 0.5f, 1.2f);
 	}
 
 	/** Every (non player-chat) chat line passes through here. */
@@ -158,13 +181,12 @@ public final class SlotMachine {
 
 		if (active && !practice) {
 			if (!resolved) {
-				// Still free-spinning: just remember it. Alloy beats dye if both drop.
+				// Still free-spinning: remember it. Alloy beats dye if both drop.
 				if (pending != Outcome.ALLOY) pending = hit;
 			} else if (!announced) {
-				// Reels are already slowing down on a loss: steer them if we still can, else bonus spin after
+				// Reels already slowing down on a loss: steer them if we still can, else bonus spin after
 				if (result == Outcome.FAIL || (hit == Outcome.ALLOY && result == Outcome.DYE)) {
-					float t = (System.nanoTime() - startNanos) / 1e9f;
-					if (!replan(t, hit)) queued = hit;
+					if (!replan(now(), hit)) queued = hit;
 				}
 			} else if (result == Outcome.FAIL) {
 				// Already said FAILED: take the loss back and spin again for the real result
@@ -195,7 +217,11 @@ public final class SlotMachine {
 		cfg.save();
 	}
 
-	// ------------------------------------------------------------------ resolve
+	private float now() {
+		return (System.nanoTime() - startNanos) / 1e9f;
+	}
+
+	// ================================================================ resolve
 
 	private void resolve(float now) {
 		resolved = true;
@@ -204,13 +230,10 @@ public final class SlotMachine {
 		plan(now, out, false);
 	}
 
-	/**
-	 * Re-steer reels that are already slowing down. Only possible while every reel's
-	 * landing spot is still off-screen, otherwise the swap would be visible.
-	 */
+	/** Re-steer reels that are already slowing down, only while every landing spot is still off-screen. */
 	private boolean replan(float now, Outcome out) {
 		for (Reel r : reels) {
-			if (r.stopped(now) || r.target - (int) Math.floor(r.position(now)) <= 3) return false;
+			if (r.stopped(now) || r.target - (int) Math.floor(r.position(now)) <= 4) return false;
 		}
 		plan(now, out, true);
 		return true;
@@ -227,7 +250,7 @@ public final class SlotMachine {
 			case DYE -> land[0] = land[1] = land[2] = Sym.DYE;
 			default -> {
 				if (rng.nextFloat() < 0.4f) {
-					// Near miss: two jackpots, third one stops just short
+					// Near miss: two jackpots, the third stops one short
 					nearMiss = true;
 					land[0] = land[1] = teaser;
 					land[2] = randomFiller();
@@ -242,18 +265,14 @@ public final class SlotMachine {
 		boolean suspense = land[0] == land[1] && land[0].jackpot();
 		for (int i = 0; i < 3; i++) {
 			float stop = STOP_AT[i] + (i == 2 && suspense ? SUSPENSE_EXTRA : 0f);
-			if (fromCurrentMotion) stop = Math.max(stop, now + 0.5f + 0.35f * i);
+			if (fromCurrentMotion) stop = Math.max(stop, now + 0.6f + 0.35f * i);
 			reels[i].planStop(now, stop, land[i], fromCurrentMotion);
 		}
 		reels[2].creep = nearMiss;
-		if (nearMiss) {
-			// The jackpot symbol sits right below the pay line. Painful.
-			reels[2].strip.put(reels[2].target + 1, teaser);
-		}
+		if (nearMiss) reels[2].strip.put(reels[2].target + 1, teaser); // jackpot sits just past the pay line
 		finishAt = 0;
 		for (Reel r : reels) finishAt = Math.max(finishAt, r.stopAt);
-		// Let the near-miss creep play out before saying FAILED
-		if (nearMiss) finishAt = reels[2].stopAt + CREEP_TOTAL;
+		if (nearMiss) finishAt = reels[2].stopAt + CREEP_TOTAL; // let the cruel creep play out first
 	}
 
 	private Sym randomFiller() {
@@ -267,78 +286,87 @@ public final class SlotMachine {
 		return Sym.JUNK;
 	}
 
-	private void announce() {
+	// ================================================================ announce
+
+	private void announce(float t) {
 		announced = true;
 		if (queued != null && !practice && (result == Outcome.FAIL || (queued == Outcome.ALLOY && result == Outcome.DYE))) {
-			// A jackpot arrived too late to steer the reels: go again for real
 			Outcome q = queued;
 			begin(q, false);
 			NucRunClient.chat("§e§lWAIT... §6§lBONUS SPIN!");
 			return;
 		}
-		if (practice) {
-			announcePractice();
-			return;
-		}
 		NucConfig cfg = NucConfig.get();
-		cfg.spins++;
-		switch (result) {
-			case ALLOY -> {
-				cfg.alloys++;
-				int dry = cfg.dryStreak;
-				cfg.dryStreak = 0;
-				cfg.pushHistory('A');
-				NucRunClient.chat("§6§l§k!!§r §6§lJACKPOT! DIVAN'S ALLOY! §6§l§k!!§r §7(after " + dry + " dry runs)");
-				play(SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, 1f, 1f);
-				play(SoundEvents.PLAYER_LEVELUP, 1f, 0.8f);
-				play(SoundEvents.FIREWORK_ROCKET_LARGE_BLAST, 1f, 1f);
-				burst(160, new ItemStack(Items.GOLD_NUGGET), 18);
+		failLine = nearMiss ? NEAR_MISS_LINES[rng.nextInt(NEAR_MISS_LINES.length)] : FAIL_LINES[rng.nextInt(FAIL_LINES.length)];
+
+		if (!practice) {
+			cfg.spins++;
+			switch (result) {
+				case ALLOY -> {
+					cfg.alloys++;
+					dryBroken = cfg.dryStreak;
+					cfg.dryStreak = 0;
+					cfg.pushHistory('A');
+					NucRunClient.chat("§6§l§k!!§r §6§lJACKPOT! DIVAN'S ALLOY! §6§l§k!!§r §7(after " + dryBroken + " dry runs)");
+				}
+				case DYE -> {
+					cfg.dyes++;
+					dryBroken = cfg.dryStreak;
+					cfg.dryStreak = 0;
+					cfg.pushHistory('D');
+					NucRunClient.chat(rainbow("JACKPOT! DYE DROP!", 0) + " §7(after " + dryBroken + " dry runs)");
+				}
+				default -> {
+					cfg.dryStreak++;
+					cfg.bestDryStreak = Math.max(cfg.bestDryStreak, cfg.dryStreak);
+					cfg.pushHistory('X');
+				}
 			}
-			case DYE -> {
-				cfg.dyes++;
-				int dry = cfg.dryStreak;
-				cfg.dryStreak = 0;
-				cfg.pushHistory('D');
-				NucRunClient.chat(rainbow("JACKPOT! DYE DROP!", 0) + " §7(after " + dry + " dry runs)");
-				play(SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, 1f, 1.2f);
-				play(SoundEvents.FIREWORK_ROCKET_TWINKLE, 1f, 1f);
-				play(SoundEvents.AMETHYST_BLOCK_CHIME, 1f, 1f);
-				burst(130, new ItemStack(Items.DYE.magenta()), 14);
-			}
-			default -> {
-				cfg.dryStreak++;
-				cfg.bestDryStreak = Math.max(cfg.bestDryStreak, cfg.dryStreak);
-				cfg.pushHistory('X');
-				failLine = FAIL_LINES[rng.nextInt(FAIL_LINES.length)];
-				play(SoundEvents.VILLAGER_NO, 1f, 0.9f);
-				play(SoundEvents.NOTE_BLOCK_BASS, 1f, 0.5f);
-			}
+			cfg.save();
 		}
-		cfg.save();
+		if (hidden) return;
+
+		if (result == Outcome.FAIL) startFailShow(t);
+		else startWinShow(t);
 	}
 
-	/** Same show, no stats. */
-	private void announcePractice() {
-		switch (result) {
-			case ALLOY -> {
-				play(SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, 1f, 1f);
-				play(SoundEvents.PLAYER_LEVELUP, 1f, 0.8f);
-				burst(160, new ItemStack(Items.GOLD_NUGGET), 18);
-			}
-			case DYE -> {
-				play(SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, 1f, 1.2f);
-				play(SoundEvents.AMETHYST_BLOCK_CHIME, 1f, 1f);
-				burst(130, new ItemStack(Items.DYE.magenta()), 14);
-			}
-			default -> {
-				failLine = FAIL_LINES[rng.nextInt(FAIL_LINES.length)];
-				play(SoundEvents.VILLAGER_NO, 1f, 0.9f);
-				play(SoundEvents.NOTE_BLOCK_BASS, 1f, 0.5f);
-			}
+	private void startWinShow(float t) {
+		boolean alloy = result == Outcome.ALLOY;
+		// Fanfare on trumpet + bell: C E G C' ... C'(held)  (note-block pitch = 2^((n-12)/12))
+		int[] notes = {6, 10, 13, 18};
+		for (int i = 0; i < notes.length; i++) {
+			cue(t + i * 0.11f, SoundEvents.NOTE_BLOCK_TRUMPET, 0.8f, notePitch(notes[i]));
+			cue(t + i * 0.11f, SoundEvents.NOTE_BLOCK_BELL, 0.6f, notePitch(notes[i]));
 		}
+		cue(t + 0.55f, SoundEvents.NOTE_BLOCK_TRUMPET, 1f, notePitch(18));
+		cue(t + 0.55f, SoundEvents.NOTE_BLOCK_TRUMPET, 0.8f, notePitch(22));
+		cue(t + 0.55f, SoundEvents.NOTE_BLOCK_TRUMPET, 0.8f, notePitch(13));
+		cue(t, SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, 0.9f, alloy ? 1f : 1.2f);
+		cue(t + 0.05f, SoundEvents.FIREWORK_ROCKET_LARGE_BLAST, 1f, 1f);
+		cue(t + 0.2f, alloy ? SoundEvents.TOTEM_USE : SoundEvents.AMETHYST_BLOCK_CHIME, 0.6f, 1.2f);
+		cue(t + 0.9f, SoundEvents.PLAYER_LEVELUP, 0.8f, 0.9f);
+		// "J-A-C-K-P-O-T" letter slams, rising pitch
+		for (int i = 0; i < 8; i++) cue(t + 0.15f + i * 0.07f, SoundEvents.NOTE_BLOCK_PLING, 0.5f, notePitch(6 + i * 2));
+
+		fountainUntil = t + 2.2f;
+		nextFirework = t + 0.3f;
+		confettiRain(alloy ? 120 : 150);
 	}
 
-	// ------------------------------------------------------------------ render
+	private void startFailShow(float t) {
+		// Sad trombone: wah... wah... wah... wahhhhh (with a wobble on the last note)
+		float[] pitches = {notePitch(10), notePitch(9), notePitch(8)};
+		for (int i = 0; i < 3; i++) cue(t + 0.15f + i * 0.38f, SoundEvents.NOTE_BLOCK_TRUMPET, 0.9f, pitches[i]);
+		for (int i = 0; i < 5; i++) cue(t + 1.29f + i * 0.09f, SoundEvents.NOTE_BLOCK_TRUMPET, 0.8f - i * 0.1f, notePitch(7) * (i % 2 == 0 ? 1f : 0.97f));
+		cue(t, SoundEvents.ANVIL_LAND, 0.45f, 0.6f);          // the stamp
+		cue(t + 0.02f, SoundEvents.NOTE_BLOCK_BASS, 1f, 0.5f);
+		cue(t + 0.5f, SoundEvents.FIRE_EXTINGUISH, 0.35f, 0.8f); // machine fizzles out
+		if (nearMiss) cue(t + 0.3f, SoundEvents.VILLAGER_NO, 0.9f, 0.9f);
+		smokeUntil = t + 2.2f;
+		stampDust();
+	}
+
+	// ================================================================ render
 
 	public void render(GuiGraphicsExtractor g) {
 		if (!active) return;
@@ -347,251 +375,454 @@ public final class SlotMachine {
 		float dt = lastFrameNanos == 0 ? 0f : Math.min(0.05f, (nowNanos - lastFrameNanos) / 1e9f);
 		lastFrameNanos = nowNanos;
 
-		if (!resolved && t >= RESOLVE_AT) resolve(t);
+		boolean lootWait = !practice && RunTracker.INSTANCE.readingLoot() && t < RESOLVE_AT + LOOT_WAIT_MAX;
+		if (!resolved && t >= RESOLVE_AT && !lootWait) resolve(t);
 		if (resolved && !announced && t >= finishAt + ANNOUNCE_DELAY) {
-			announce();
+			announce(t);
 			if (!announced) return; // a bonus spin just started; draw it from next frame
 		}
-		float endT = finishAt + ANNOUNCE_DELAY + RESULT_SHOW;
-		if (announced && t >= endT && particles.isEmpty()) {
+		float showEnd = finishAt + ANNOUNCE_DELAY + (result == Outcome.FAIL ? FAIL_SHOW : WIN_SHOW);
+		if (announced && t >= showEnd && particles.isEmpty()) {
 			active = false;
 			return;
 		}
+		if (hidden) {
+			particles.clear();
+			cues.clear();
+			lastT = t;
+			return;
+		}
+
+		runCues(t);
+		reelSounds(t);
+		suspenseSounds(t);
 
 		Minecraft mc = Minecraft.getInstance();
 		Font font = mc.font;
+		NucConfig cfg = NucConfig.get();
+		int sw = g.guiWidth(), sh = g.guiHeight();
 
-		// ---- whole-machine motion: springy drop-in, smooth slide-out, smooth shake
-		float in = easeOutBack(clamp01(t / 0.45f), 1.4f);
-		float out = announced ? easeInCubic(clamp01((t - (endT - 0.45f)) / 0.45f)) : 0f;
-		float slideY = (1f - in) * -150f + out * -170f;
+		// ---- tension (two jackpots lined up, last reel still going / creeping)
+		boolean tense = resolved && !announced && reels[0].stopped(t) && reels[1].stopped(t)
+				&& reels[0].landed == reels[1].landed && reels[0].landed != null && reels[0].landed.jackpot();
+		tension = approach(tension, tense ? 1f : 0f, dt, tense ? 3f : 8f);
+
+		// ---- screen dim + vignette behind everything
+		float in = clamp01(t / 0.35f);
+		float out = announced ? clamp01((t - (showEnd - 0.5f)) / 0.5f) : 0f;
+		float dimTarget = (0.28f + 0.42f * tension) * (1f - out) * in;
+		if (announced && result == Outcome.FAIL) dimTarget += 0.1f * (1f - out);
+		dim = approach(dim, dimTarget, dt, 10f);
+		if (dim > 0.01f) {
+			int a = (int) (dim * 255);
+			g.fill(0, 0, sw, sh, (a << 24));
+			// vignette: darker edges
+			int edge = Math.min(255, (int) (a * 1.3f));
+			g.fillGradient(0, 0, sw, sh / 4, edge << 24, 0);
+			g.fillGradient(0, sh * 3 / 4, sw, sh, 0, edge << 24);
+		}
+
+		// ---- placement: auto-fit to the screen, dodge the HUD, zoom on tension, punch on win
+		// leave room for the 12% tension zoom + win punch so the cabinet never leaves the screen
+		float fit = Math.min(cfg.slotScale, (sh - 36f) / ((PANEL_H + SIGN_H + 12f) * 1.24f));
+		fit = Math.max(0.4f, fit);
+		float winSince = announced ? t - finishAt - ANNOUNCE_DELAY : -1f;
+		float punch = winSince >= 0 && result != Outcome.FAIL ? (float) (0.1 * Math.exp(-5 * winSince) * Math.cos(winSince * 18)) : 0f;
+		float zoom = fit * (1f + 0.12f * easeInOutSine(tension) + punch);
+		float drop = easeOutBack(clamp01(t / 0.5f), 1.3f);
+		float scaleIn = 0.55f + 0.45f * drop;
+		float scaleOut = 1f - 0.35f * easeInCubic(out);
+		float s = zoom * scaleIn * scaleOut;
+
+		float wantCx = sw / 2f;
+		float halfW = (PANEL_W / 2f + 30) * s;
+		if (TrackerHud.screenRight > 0 && wantCx - halfW < TrackerHud.screenRight + 6f && 26f < TrackerHud.screenBottom) {
+			wantCx = Math.min(TrackerHud.screenRight + 6f + halfW, sw - halfW);
+		}
+		if (dodgeX < 0) dodgeX = wantCx;
+		dodgeX = approach(dodgeX, wantCx, dt, 10f);
 
 		float shakeX = 0, shakeY = 0;
-		if (announced) {
-			float since = t - finishAt - ANNOUNCE_DELAY;
-			if (since < 0.6f) {
-				float amp = (result == Outcome.FAIL ? 2.5f : 3.5f) * (1f - since / 0.6f);
-				amp *= amp / 3f;
-				shakeX = (float) (Math.sin(since * 63f + shakeSeed) * amp);
-				shakeY = (float) (Math.cos(since * 51f + shakeSeed * 1.7f) * amp);
-			}
+		if (winSince >= 0 && winSince < 0.7f) {
+			float amp = (result == Outcome.FAIL ? 3.2f : 4f) * (1f - winSince / 0.7f);
+			amp *= amp / 3f;
+			shakeX = (float) (Math.sin(winSince * 63f + shakeSeed) * amp);
+			shakeY = (float) (Math.cos(winSince * 51f + shakeSeed * 1.7f) * amp);
 		}
-		// Reel impacts nudge the cabinet a little too
-		for (Reel r : reels) shakeY += r.impact(t) * 1.2f;
-
-		// Centre it, but slide right if it would cover the tracker HUD (eased so it never jumps)
-		float wantX = (g.guiWidth() - PANEL_W) / 2f;
-		if (TrackerHud.screenRight > 0 && 30f < TrackerHud.screenBottom && wantX < TrackerHud.screenRight + 8f) {
-			wantX = Math.min(TrackerHud.screenRight + 8f, g.guiWidth() - PANEL_W - 40f); // 40 leaves room for the lever
+		for (Reel r : reels) shakeY += r.impact(t) * 1.4f;
+		if (tension > 0.01f) { // nervous tremble while waiting on the last reel
+			shakeX += (float) Math.sin(t * 47f) * 0.4f * tension;
 		}
-		if (dodgeX < 0) dodgeX = wantX;
-		dodgeX = wantX + (dodgeX - wantX) * (float) Math.exp(-10f * dt);
-		float px = dodgeX + shakeX;
-		float py = 30f + slideY + shakeY;
 
-		boolean won = announced && result != Outcome.FAIL;
+		float cy = 22f + (SIGN_H + 6f + PANEL_H / 2f) * fit * 1.12f;
+		float cx = dodgeX;
+		machineCx = cx;
+		machineCy = cy;
+		machineScale = s;
+		float alphaOut = 1f - out;
 
+		// ---- light rays behind the machine (anticipation faintly, full on a win)
+		float rayStrength = Math.max(tension * 0.35f, winSince >= 0 && result != Outcome.FAIL ? Math.min(1f, winSince * 4f) * alphaOut : 0f);
+		if (rayStrength > 0.01f) drawRays(g, cx, cy, t, rayStrength, Math.max(sw, sh));
+
+		// ---- the machine itself
 		if (out < 1f) {
 			g.pose().pushMatrix();
-			g.pose().translate(px, py);
-			drawCabinet(g, font, t, won);
-			drawReels(g, font, t, won);
+			g.pose().translate(cx + shakeX, cy + shakeY);
+			g.pose().scale(s, s);
+			g.pose().translate(-PANEL_W / 2f, -PANEL_H / 2f + SIGN_H / 2f);
+			drawCabinet(g, font, t, winSince);
+			drawReels(g, font, t, winSince);
 			drawLever(g, t);
-			drawStatus(g, font, t);
+			drawCoin(g, t);
+			drawStatus(g, font, t, winSince);
+			if (winSince >= 0 && result == Outcome.FAIL) drawStamp(g, font, winSince);
 			g.pose().popMatrix();
 		}
 
-		sounds(t);
+		// ---- particles + white flash
+		spawnOngoing(t, cx, cy, s, sw, sh);
 		renderParticles(g, dt);
+		if (winSince >= 0 && winSince < 0.35f && result != Outcome.FAIL) {
+			int a = (int) ((1f - winSince / 0.35f) * (result == Outcome.ALLOY ? 200 : 170));
+			int rgb = result == Outcome.ALLOY ? 0xFFF4C0 : 0xFFFFFF;
+			g.fill(0, 0, sw, sh, (a << 24) | rgb);
+		}
+		lastT = t;
 	}
 
-	private void drawCabinet(GuiGraphicsExtractor g, Font font, float t, boolean won) {
-		int w = PANEL_W, h = PANEL_H;
+	// ---------------------------------------------------------------- pieces
 
-		// Soft glow behind the cabinet when you win
-		if (won) {
-			float pulse = 0.5f + 0.5f * (float) Math.sin(t * 9f);
-			int glowA = (int) (60 + 80 * pulse);
-			int glowRgb = result == Outcome.ALLOY ? 0xFFAA00 : hueRgb(t * 0.6f);
-			for (int i = 4; i >= 1; i--) {
-				int a = glowA / (i + 1);
-				g.fill(-3 - i * 2, -3 - i * 2, w + 3 + i * 2, h + 3 + i * 2, (a << 24) | glowRgb);
+	private void drawRays(GuiGraphicsExtractor g, float cx, float cy, float t, float strength, float len) {
+		int n = 18;
+		g.pose().pushMatrix();
+		g.pose().translate(cx, cy);
+		g.pose().rotate(t * 0.35f);
+		for (int i = 0; i < n; i++) {
+			g.pose().pushMatrix();
+			g.pose().rotate((float) (i * Math.PI * 2 / n));
+			int rgb;
+			if (!announced) rgb = 0xFFE9A0;                                  // anticipation: soft gold
+			else if (result == Outcome.DYE) rgb = hueRgb(i / (float) n + t * 0.2f); // dye: rainbow
+			else rgb = i % 2 == 0 ? 0xFFD700 : 0xFFF6C8;                       // alloy: gold
+			int a1 = (int) (strength * (i % 2 == 0 ? 60 : 38));
+			int a2 = (int) (strength * (i % 2 == 0 ? 35 : 20));
+			g.fill(0, -6, (int) len, 6, (a2 << 24) | rgb);
+			g.fill(0, -2, (int) (len * 0.8f), 2, (a1 << 24) | rgb);
+			g.pose().popMatrix();
+		}
+		g.pose().popMatrix();
+	}
+
+	private boolean won(float winSince) {
+		return winSince >= 0 && result != Outcome.FAIL;
+	}
+
+	private void drawCabinet(GuiGraphicsExtractor g, Font font, float t, float winSince) {
+		int w = PANEL_W, h = PANEL_H;
+		boolean won = won(winSince);
+		boolean failed = winSince >= 0 && result == Outcome.FAIL;
+
+		// Glow halo
+		if (won || tension > 0.05f) {
+			float p = pulse(t, won ? 9f : 5f);
+			float k = won ? 1f : tension * 0.6f;
+			int rgb = result == Outcome.DYE && won ? hueRgb(t * 0.6f) : 0xFFAA00;
+			for (int i = 5; i >= 1; i--) {
+				int a = (int) ((50 + 90 * p) * k / (i + 1));
+				g.fill(-3 - i * 3, -SIGN_H - 3 - i * 3, w + 3 + i * 3, h + 3 + i * 3, (a << 24) | rgb);
 			}
 		}
 
+		// Body: chrome frame, deep purple shell
 		int frame = won ? (result == Outcome.ALLOY ? lerpColor(0xFFFFD700, 0xFFFFF4B0, pulse(t, 6f)) : 0xFF000000 | hueRgb(t * 0.8f))
 				: lerpColor(0xFF6A1FB8, 0xFF9B45F0, pulse(t, 2f));
+		if (failed) frame = lerpColor(frame, 0xFF3A2A44, clamp01(winSince / 0.6f));
+		g.fill(-4, -4, w + 4, h + 4, 0xFF15081F);
 		g.fill(-3, -3, w + 3, h + 3, frame);
-		g.fill(-1, -1, w + 1, h + 1, 0xFF2A0F3D);
-		g.fillGradient(0, 0, w, h, 0xF0261338, 0xF00E0716);
+		g.fillGradient(-1, -1, w + 1, h + 1, 0xFF4A4A58, 0xFF1C1C24);
+		g.fillGradient(0, 0, w, h, 0xF52A1440, 0xF50C0614);
+		// side chrome strips
+		g.fillGradient(0, 0, 3, h, 0x50FFFFFF, 0x10FFFFFF);
+		g.fillGradient(w - 3, 0, w, h, 0x10FFFFFF, 0x40FFFFFF);
 
-		// Marquee bulbs: a smooth chasing wave instead of on/off blinking
-		int bulbs = 14;
-		float chaseSpeed = won ? 14f : (resolved ? 6f : 9f);
+		// Marquee sign
+		int sy = -SIGN_H;
+		g.fill(8, sy - 2, w - 8, -1, frame);
+		g.fillGradient(9, sy - 1, w - 9, -2, 0xFF3B0F5C, 0xFF1A0629);
+		String title = practice ? "§d§lNUCLEUS §6§lSLOTS §8(test)" : "§d§lNUCLEUS §6§lSLOTS";
+		g.pose().pushMatrix();
+		float titleBob = won ? (float) Math.sin(t * 10) * 1.2f : 0f;
+		g.pose().translate(w / 2f, sy + 5 + titleBob);
+		g.centeredText(font, title, 0, 0, 0xFFFFFFFF);
+		g.pose().popMatrix();
+
+		// Bulbs around sign + body. Chase while spinning, strobe on win, die one by one on fail.
+		int bulbs = 16;
+		float chase = won ? 16f : (resolved ? 7f : 10f);
 		for (int i = 0; i < bulbs; i++) {
-			float phase = (float) Math.sin(i * 0.9f - t * chaseSpeed) * 0.5f + 0.5f;
-			int on = won && result == Outcome.DYE ? 0xFF000000 | hueRgb(i / (float) bulbs + t * 0.5f) : 0xFFFFEE88;
-			int c = lerpColor(0xFF4A2A10, on, phase);
+			float phase = (float) Math.sin(i * 0.9f - t * chase) * 0.5f + 0.5f;
+			int on = won && result == Outcome.DYE ? 0xFF000000 | hueRgb(i / (float) bulbs + t * 0.5f)
+					: won ? (((int) (t * 12) + i) % 2 == 0 ? 0xFFFFFFFF : 0xFFFFD700) : 0xFFFFEE88;
+			float lit = won ? 1f : phase;
+			if (failed) {
+				float offAt = 0.1f + i * 0.04f; // power down in sequence
+				lit = winSince < offAt ? phase : (winSince < offAt + 0.08f ? 1f : 0.05f);
+			}
+			int c = lerpColor(0xFF3A2010, on, lit);
 			int bx = 4 + i * (w - 10) / (bulbs - 1);
-			g.fill(bx, -3, bx + 2, -1, c);
 			g.fill(bx, h + 1, bx + 2, h + 3, c);
+			int sx = 10 + i * (w - 22) / (bulbs - 1);
+			g.fill(sx, sy - 3, sx + 2, sy - 1, c);
 		}
 
-		g.centeredText(font, practice ? "§d§lNUCLEUS §6§lSLOTS §8(test)" : "§d§lNUCLEUS §6§lSLOTS", w / 2, 4, 0xFFFFFFFF);
+		// Coin slot (top right) and payout tray (bottom)
+		g.fill(w - 26, 2, w - 12, 5, 0xFF000000);
+		g.fill(w - 27, 1, w - 11, 2, 0xFF777788);
+		g.fill(30, h - 10, w - 30, h - 3, 0xFF0A0A0E);
+		g.fill(30, h - 11, w - 30, h - 10, 0xFF777788);
+
 	}
 
-	private void drawReels(GuiGraphicsExtractor g, Font font, float t, boolean won) {
-		int center = REEL_TOP + REEL_H / 2;
+	private void drawReels(GuiGraphicsExtractor g, Font font, float t, float winSince) {
+		boolean won = won(winSince);
+		// Pay line arrows + frame around the reel bank
+		g.fill(GAP - 3, REEL_TOP - 3, PANEL_W - GAP + 3, REEL_TOP + REEL_H + 3, 0xFF0A0A0E);
+		g.fillGradient(GAP - 2, REEL_TOP - 2, PANEL_W - GAP + 2, REEL_TOP + REEL_H + 2, 0xFF9A9AAA, 0xFF4A4A58);
 
 		for (int i = 0; i < 3; i++) {
 			int rx = GAP + i * (REEL_W + GAP);
 			Reel reel = reels[i];
 			float pos = reel.position(t);
 			float vel = Math.abs(reel.velocity(t));
+			boolean spotlight = i == 2 && tension > 0.05f;
 
 			g.fill(rx - 1, REEL_TOP - 1, rx + REEL_W + 1, REEL_TOP + REEL_H + 1, 0xFF000000);
-			g.fillGradient(rx, REEL_TOP, rx + REEL_W, REEL_TOP + REEL_H, 0xFFEDEDF5, 0xFFB4B4C6);
+			if (spotlight) {
+				int c = lerpColor(0xFF000000, 0xFFFFD700, tension * pulse(t, 10f + tension * 8f));
+				g.fill(rx - 2, REEL_TOP - 2, rx + REEL_W + 2, REEL_TOP + REEL_H + 2, c);
+			}
+			g.fillGradient(rx, REEL_TOP, rx + REEL_W, REEL_MID, 0xFFC8C8D4, 0xFFF6F6FC);
+			g.fillGradient(rx, REEL_MID, rx + REEL_W, REEL_TOP + REEL_H, 0xFFF6F6FC, 0xFFB0B0C0);
 
-			// Winning cell glow
 			if (won) {
 				float p = pulse(t, 8f);
-				int glow = result == Outcome.ALLOY ? lerpColor(0x40FFAA00, 0xB0FFD700, p) : (((int) (0x40 + 0x70 * p)) << 24) | hueRgb(t * 0.7f + i * 0.2f);
-				g.fill(rx, center - ROW_H / 2, rx + REEL_W, center + ROW_H / 2, glow);
+				int glow = result == Outcome.ALLOY ? lerpColor(0x50FFAA00, 0xC0FFD700, p) : (((int) (0x50 + 0x70 * p)) << 24) | hueRgb(t * 0.7f + i * 0.2f);
+				g.fill(rx, REEL_MID - 11, rx + REEL_W, REEL_MID + 11, glow);
 			}
 
+			// 3D drum: symbols sit on a cylinder; height squashes and spacing tightens toward the edges
 			g.enableScissor(rx, REEL_TOP, rx + REEL_W, REEL_TOP + REEL_H);
 			int base = (int) Math.floor(pos);
 			float frac = pos - base;
-			// Motion blur: stretch icons along the direction of travel and leave a faint trail
-			float stretch = 1f + Math.min(0.55f, vel / 28f);
-			int trailA = (int) (Math.min(1f, vel / SPEED) * 70);
-			for (int k = -2; k <= 2; k++) {
-				Sym s = reel.symbol(base + k);
-				float cy = center + (k - frac) * ROW_H;
-				float scale = 1f;
-				if (won && base + k == reel.target) scale = 1f + 0.12f * pulse(t, 8f);
-				g.pose().pushMatrix();
-				g.pose().translate(rx + REEL_W / 2f, cy);
-				if (trailA > 4) {
-					// drawn in the same float space as the icon so it moves with it (no 1px jitter)
-					g.fill(-7, -4, 7, 10, (trailA << 24) | (s.color & 0xFFFFFF));
+			float stretch = 1f + Math.min(0.6f, vel / 26f);
+			int trailA = (int) (Math.min(1f, vel / SPEED) * 60);
+			for (int k = -3; k <= 3; k++) {
+				float theta = (k - frac) * DRUM_STEP;
+				if (Math.abs(theta) >= Math.PI / 2 - 0.05) continue;
+				float y = REEL_MID + DRUM_R * (float) Math.sin(theta);
+				float squash = (float) Math.cos(theta);
+				Sym sym = reel.symbol(base + k);
+				float sc = 1.25f;
+				if (won && base + k == reel.target) sc *= 1f + 0.15f * pulse(t, 8f);
+				if (reel.creep && i == 2 && base + k == reel.target + 1 && reel.stopped(t)) {
+					sc *= 1f + 0.08f * pulse(t, 14f); // the teaser jackpot throbs just out of reach
 				}
-				g.pose().scale(scale, scale * stretch);
+				g.pose().pushMatrix();
+				g.pose().translate(rx + REEL_W / 2f, y);
+				if (trailA > 4) g.fill(-8, -5, 8, 11, (trailA << 24) | (sym.color & 0xFFFFFF));
+				g.pose().scale(sc, sc * squash * stretch);
 				g.pose().translate(-8f, -8f);
-				g.item(s.icon, 0, 0);
+				g.item(sym.icon, 0, 0);
 				g.pose().popMatrix();
 			}
 			g.disableScissor();
 
-			// Glass shading on top of the reel window
-			g.fillGradient(rx, REEL_TOP, rx + REEL_W, REEL_TOP + 14, 0xA0000000, 0x00000000);
-			g.fillGradient(rx, REEL_TOP + REEL_H - 14, rx + REEL_W, REEL_TOP + REEL_H, 0x00000000, 0xA0000000);
+			// Cylinder shading: dark at the top/bottom curve, glossy highlight across the middle
+			g.fillGradient(rx, REEL_TOP, rx + REEL_W, REEL_TOP + 22, 0xE0000000, 0x00000000);
+			g.fillGradient(rx, REEL_TOP + REEL_H - 22, rx + REEL_W, REEL_TOP + REEL_H, 0x00000000, 0xE0000000);
+			g.fillGradient(rx, REEL_MID - 14, rx + REEL_W, REEL_MID - 9, 0x00FFFFFF, 0x26FFFFFF);
 			g.fill(rx + 2, REEL_TOP + 1, rx + 4, REEL_TOP + REEL_H - 1, 0x30FFFFFF);
+			if (vel > 2f) { // speed streaks
+				int a = (int) (Math.min(1f, vel / SPEED) * 40);
+				g.fill(rx + 6, REEL_TOP, rx + 7, REEL_TOP + REEL_H, (a << 24) | 0xFFFFFF);
+				g.fill(rx + REEL_W - 8, REEL_TOP, rx + REEL_W - 7, REEL_TOP + REEL_H, (a << 24) | 0xFFFFFF);
+			}
 
-			// Label fades in once the reel settles
 			if (reel.stopped(t) && reel.landed != null) {
 				float a = clamp01((t - reel.stopAt) / 0.2f);
 				int alpha = Math.max(5, (int) (a * 255));
-				g.centeredText(font, reel.landed.label, rx + REEL_W / 2, REEL_TOP + REEL_H + 3, (alpha << 24) | (reel.landed.color & 0xFFFFFF));
+				g.centeredText(font, reel.landed.label, rx + REEL_W / 2, REEL_TOP + REEL_H + 4, (alpha << 24) | (reel.landed.color & 0xFFFFFF));
 			}
 		}
 
-		// Pay line
-		int lineColor;
-		if (!announced) lineColor = lerpColor(0x90FF3333, 0xE0FF5555, pulse(t, 3f));
-		else if (result == Outcome.FAIL) lineColor = 0xFFFF3333;
-		else lineColor = result == Outcome.ALLOY ? lerpColor(0xFFFFD700, 0xFFFFFFFF, pulse(t, 10f)) : 0xFF000000 | hueRgb(t);
-		g.fill(2, center - 12, 4, center + 12, lineColor);
-		g.fill(PANEL_W - 4, center - 12, PANEL_W - 2, center + 12, lineColor);
-		g.horizontalLine(4, PANEL_W - 5, center - 12, lineColor);
-		g.horizontalLine(4, PANEL_W - 5, center + 11, lineColor);
+		// Pay line: arrows pointing in from both sides
+		int col;
+		if (!announced) col = lerpColor(0xB0FF3333, 0xFFFF6666, pulse(t, 3f + tension * 10f));
+		else if (result == Outcome.FAIL) col = 0xFF992222;
+		else col = result == Outcome.ALLOY ? lerpColor(0xFFFFD700, 0xFFFFFFFF, pulse(t, 10f)) : 0xFF000000 | hueRgb(t);
+		for (int r = 0; r < 4; r++) {
+			g.fill(GAP - 6 + r, REEL_MID - 3 + r, GAP - 5 + r, REEL_MID + 4 - r, col);
+			g.fill(PANEL_W - GAP + 5 - r, REEL_MID - 3 + r, PANEL_W - GAP + 6 - r, REEL_MID + 4 - r, col);
+		}
+		g.horizontalLine(GAP, PANEL_W - GAP - 1, REEL_MID, (col & 0x00FFFFFF) | 0x60000000);
 	}
 
 	private void drawLever(GuiGraphicsExtractor g, float t) {
-		// Lever on the right side: yanked down at the start, springs back up
+		float lt = t - LEVER_AT;
 		float pull;
-		if (t < LEVER_TIME * 0.4f) pull = easeOutCubic(t / (LEVER_TIME * 0.4f));
-		else pull = 1f - easeOutBack(clamp01((t - LEVER_TIME * 0.4f) / (LEVER_TIME * 1.2f)), 2.2f);
-		int baseX = PANEL_W + 4;
-		int pivotY = REEL_TOP + REEL_H / 2;
-		g.fill(baseX, pivotY - 6, baseX + 4, pivotY + 6, 0xFF555566);
-		float len = 26f;
-		// -80deg = pointing up (rest), +80deg = pointing down (pulled); y grows downward
-		float angle = (float) Math.toRadians(-80 + 160 * pull);
+		if (lt < 0) pull = 0f;
+		else if (lt < LEVER_DOWN) pull = easeInCubic(lt / LEVER_DOWN);
+		else pull = 1f - easeOutBack(clamp01((lt - LEVER_DOWN) / LEVER_UP), 2.4f);
+		int baseX = PANEL_W + 3;
+		int pivotY = REEL_MID;
+		g.fill(baseX, pivotY - 9, baseX + 6, pivotY + 9, 0xFF2A2A33);
+		g.fill(baseX + 1, pivotY - 8, baseX + 5, pivotY + 8, 0xFF6A6A7A);
+		float len = 34f;
+		float angle = (float) Math.toRadians(-80 + 160 * pull); // -80 = up, +80 = down
 		g.pose().pushMatrix();
-		g.pose().translate(baseX + 2f, pivotY);
+		g.pose().translate(baseX + 3f, pivotY);
 		g.pose().rotate(angle);
-		g.fill(0, -1, (int) len, 1, 0xFFB0B0C0);
-		g.pose().translate(len, 0f);
-		g.fill(-3, -3, 3, 3, 0xFFFF3344);
-		g.fill(-2, -2, 0, 0, 0xFFFF9999);
+		g.fill(0, -1, (int) len, 2, 0xFFC8C8D8);
+		g.fill(0, -1, (int) len, 0, 0xFFFFFFFF);
+		g.pose().translate(len, 0.5f);
+		g.fill(-4, -4, 4, 4, 0xFF8A0010);
+		g.fill(-3, -3, 3, 3, 0xFFFF2233);
+		g.fill(-2, -2, 0, 0, 0xFFFFAAAA);
 		g.pose().popMatrix();
 	}
 
-	private void drawStatus(GuiGraphicsExtractor g, Font font, float t) {
+	private void drawCoin(GuiGraphicsExtractor g, float t) {
+		if (t >= COIN_TIME) return;
+		float u = t / COIN_TIME;
+		float x0 = PANEL_W + 50, y0 = PANEL_H + 10, x1 = PANEL_W - 19, y1 = 3;
+		float x = x0 + (x1 - x0) * u;
+		float y = y0 + (y1 - y0) * u - (float) Math.sin(u * Math.PI) * 60f; // arc
+		float sc = 1.4f - 0.8f * easeInCubic(u);
+		g.pose().pushMatrix();
+		g.pose().translate(x, y);
+		g.pose().rotate(u * 9f);
+		g.pose().scale(sc, sc);
+		g.pose().translate(-8f, -8f);
+		g.item(COIN, 0, 0);
+		g.pose().popMatrix();
+	}
+
+	private void drawStatus(GuiGraphicsExtractor g, Font font, float t, float winSince) {
 		int cx = PANEL_W / 2;
-		int textY = REEL_TOP + REEL_H + 14;
-		if (!announced) {
-			boolean tense = resolved && reels[0].stopped(t) && reels[1].stopped(t)
-					&& reels[0].landed == reels[1].landed && reels[0].landed != null && reels[0].landed.jackpot();
-			if (tense) {
-				float s = 1f + 0.12f * (float) Math.sin(t * 16f);
+		if (winSince < 0) {
+			if (tension > 0.05f) {
+				float s = 1.1f + 0.15f * (float) Math.sin(t * (14f + tension * 10f));
 				g.pose().pushMatrix();
-				g.pose().translate(cx, textY + 4);
+				g.pose().translate(cx, STATUS_Y + 5);
 				g.pose().scale(s, s);
-				g.centeredText(font, "§l!! ONE MORE !!", 0, -4, lerpColor(0xFFFFFF55, 0xFFFFAA00, pulse(t, 8f)));
+				g.centeredText(font, "§l!! ONE MORE !!", 0, -4, lerpColor(0xFFFFFF55, 0xFFFF7700, pulse(t, 9f)));
 				g.pose().popMatrix();
+			} else if (t < REEL_START) {
+				g.centeredText(font, "§7Inserting run...", cx, STATUS_Y + 1, 0xFFFFFFFF);
 			} else {
-				g.centeredText(font, "§7Rolling" + ".".repeat((int) (t * 4) % 4), cx, textY, 0xFFFFFFFF);
+				g.centeredText(font, "§7Rolling" + ".".repeat((int) (t * 4) % 4), cx, STATUS_Y + 1, 0xFFFFFFFF);
+			}
+		} else if (result != Outcome.FAIL) {
+			drawJackpotLetters(g, font, cx, STATUS_Y + 5, winSince, t);
+			float a = clamp01((winSince - 0.75f) / 0.3f);
+			if (a > 0.02f) {
+				int al = Math.max(5, (int) (a * 255)) << 24;
+				String sub = result == Outcome.ALLOY ? "§lDIVAN'S ALLOY" : rainbow("DYE DROP", t);
+				int col = result == Outcome.ALLOY ? lerpColor(0xFFFFAA00, 0xFFFFFF77, pulse(t, 7f)) : 0xFFFFFFFF;
+				g.centeredText(font, sub, cx, STATUS_Y + 17, (col & 0xFFFFFF) | al);
+				if (!practice && dryBroken > 0) {
+					g.centeredText(font, "§7Dry streak broken: §c" + dryBroken + " §7runs", cx, STATUS_Y + 28, 0xFFFFFF | al);
+				}
 			}
 		} else {
-			renderResult(g, font, cx, textY, t);
+			float a = clamp01((winSince - 0.35f) / 0.3f);
+			if (a > 0.02f) {
+				int al = Math.max(5, (int) (a * 255)) << 24;
+				g.centeredText(font, (nearMiss ? "§c" : "§7") + failLine, cx, STATUS_Y + 14, 0xFFFFFF | al);
+			}
 		}
-		drawHistory(g, PANEL_H - 9);
+		drawLuckMeter(g, font, t);
+		drawHistory(g, PANEL_H - 19);
+		if (winSince >= 0 && result == Outcome.FAIL) { // the whole cabinet goes dark (drawn over the reels)
+			int a = (int) (clamp01((winSince - 0.4f) / 0.6f) * 0x70);
+			g.fill(0, 0, PANEL_W, PANEL_H, a << 24);
+		}
 	}
 
-	private void renderResult(GuiGraphicsExtractor g, Font font, int cx, int y, float t) {
-		float since = t - finishAt - ANNOUNCE_DELAY;
-		// Damped spring: pops in from nothing, overshoots, settles at 1
-		float pop = 1f - (float) (Math.exp(-7f * since) * Math.cos(16f * since));
-		String big;
-		String small;
-		int bigColor = 0xFFFFFFFF;
-		switch (result) {
-			case ALLOY -> {
-				big = "§lDIVAN'S ALLOY!";
-				bigColor = lerpColor(0xFFFFAA00, 0xFFFFFF77, pulse(t, 7f));
-				small = "§eJACKPOT §7- 3x Alloy";
+	/** J-A-C-K-P-O-T-! slam in one letter at a time. */
+	private void drawJackpotLetters(GuiGraphicsExtractor g, Font font, int cx, int y, float since, float t) {
+		String word = "JACKPOT!";
+		float scale = 2f;
+		int total = 0;
+		for (char c : word.toCharArray()) total += font.width("§l" + c);
+		float x = cx - total * scale / 2f;
+		for (int i = 0; i < word.length(); i++) {
+			String ch = "§l" + word.charAt(i);
+			float cw = font.width(ch) * scale;
+			float ls = since - 0.15f - i * 0.07f;
+			if (ls > 0) {
+				float slam = 1f + 2.2f * (1f - easeOutCubic(clamp01(ls / 0.16f)));
+				float wave = (float) Math.sin(t * 8f - i * 0.7f) * 1.5f * clamp01((ls - 0.3f) * 3f);
+				int col = result == Outcome.ALLOY ? lerpColor(0xFFFFAA00, 0xFFFFFF88, pulse(t * 1.3f - i * 0.15f, 6f))
+						: 0xFF000000 | hueRgb(i / 8f + t * 0.6f);
+				g.pose().pushMatrix();
+				g.pose().translate(x + cw / 2f, y + wave);
+				g.pose().scale(scale * slam, scale * slam);
+				g.text(font, ch, -font.width(ch) / 2, -4, 0xFF331100, false); // drop shadow
+				g.pose().translate(-0.6f, -0.6f);
+				g.text(font, ch, -font.width(ch) / 2, -4, col, false);
+				g.pose().popMatrix();
 			}
-			case DYE -> {
-				big = rainbow("DYE DROP!", t);
-				small = "§dJACKPOT §7- 3x Dye";
-			}
-			default -> {
-				big = "§lFAILED";
-				bigColor = 0xFFFF4444;
-				small = "§7" + failLine;
-			}
+			x += cw;
 		}
+	}
+
+	/** Rubber stamp slammed across the glass. */
+	private void drawStamp(GuiGraphicsExtractor g, Font font, float since) {
+		float slam = clamp01(since / 0.14f);
+		float scale = 2.6f + 3f * (1f - easeInCubic(slam));
+		int a = (int) (Math.min(1f, since / 0.08f) * 235);
+		String word = "§lFAILED";
+		int w = font.width(word);
 		g.pose().pushMatrix();
-		g.pose().translate(cx, y + 4);
-		if (result == Outcome.FAIL) g.pose().rotate((float) (Math.sin(since * 30f) * Math.exp(-5f * since) * 0.15f));
-		g.pose().scale(pop * 1.5f, pop * 1.5f);
-		g.centeredText(font, big, 0, -4, bigColor);
+		g.pose().translate(PANEL_W / 2f, REEL_MID);
+		g.pose().rotate(-0.22f);
+		g.pose().scale(scale, scale);
+		// stamp border
+		int bc = (a << 24) | 0xCC1111;
+		g.fill(-w / 2 - 4, -8, w / 2 + 4, -7, bc);
+		g.fill(-w / 2 - 4, 6, w / 2 + 4, 7, bc);
+		g.fill(-w / 2 - 4, -8, -w / 2 - 3, 7, bc);
+		g.fill(w / 2 + 3, -8, w / 2 + 4, 7, bc);
+		g.fill(-w / 2 - 3, -7, w / 2 + 3, 6, (Math.min(a, 90) << 24) | 0x220000);
+		g.text(font, word, -w / 2, -4, (a << 24) | 0xFF2222, false);
 		g.pose().popMatrix();
-
-		int a = (int) (clamp01((since - 0.15f) / 0.3f) * 255);
-		if (a > 4) g.centeredText(font, small, cx, y + 14, (a << 24) | 0xFFFFFF);
 	}
 
-	/** Last spins as little coloured pips along the bottom of the cabinet. */
+	/** Pity meter: fills up the longer you go without a jackpot. Purely for the drama. */
+	private void drawLuckMeter(GuiGraphicsExtractor g, Font font, float t) {
+		int dry = NucConfig.get().dryStreak;
+		float fill = 1f - (float) Math.exp(-dry / 15.0);
+		int x0 = 30, x1 = PANEL_W - 30, y = PANEL_H - 26;
+		g.fill(x0 - 1, y - 1, x1 + 1, y + 4, 0xFF000000);
+		g.fill(x0, y, x1, y + 3, 0xFF221122);
+		int fx = x0 + (int) ((x1 - x0) * fill);
+		int col = lerpColor(0xFFFFAA00, 0xFFFF2200, fill);
+		if (fill > 0.6f) col = lerpColor(col, 0xFFFFFF55, pulse(t, 12f) * 0.5f);
+		g.fill(x0, y, fx, y + 3, col);
+		g.pose().pushMatrix();
+		g.pose().translate(x0 - 2f, y - 1f);
+		g.pose().scale(0.5f, 0.5f);
+		g.text(font, "§7HEAT", -font.width("HEAT") - 2, 0, 0xFFFFFFFF, false);
+		g.pose().popMatrix();
+	}
+
 	private void drawHistory(GuiGraphicsExtractor g, int y) {
 		String h = NucConfig.get().history;
-		int n = h.length();
-		if (n == 0) return;
-		int pip = 6, spacing = 2;
-		int total = n * pip + (n - 1) * spacing;
-		int x = (PANEL_W - total) / 2;
+		if (h == null || h.isEmpty()) return;
+		int n = h.length(), pip = 5, spacing = 2;
+		int x = (PANEL_W - (n * pip + (n - 1) * spacing)) / 2;
 		for (int i = 0; i < n; i++) {
 			char c = h.charAt(i);
 			int col = c == 'A' ? 0xFFFFAA00 : c == 'D' ? 0xFFFF55FF : 0xFF552222;
@@ -601,81 +832,215 @@ public final class SlotMachine {
 		}
 	}
 
-	private void sounds(float t) {
-		// Tick as symbols pass the pay line; pitch rises as the reels slow down
+	// ================================================================ sounds
+
+	private record Cue(float at, SoundEvent sound, float volume, float pitch) {}
+
+	private void cue(float at, Holder<SoundEvent> sound, float volume, float pitch) {
+		cues.add(new Cue(at, sound.value(), volume, pitch));
+	}
+
+	private void cue(float at, SoundEvent sound, float volume, float pitch) {
+		cues.add(new Cue(at, sound, volume, pitch));
+	}
+
+	private void runCues(float t) {
+		for (int i = cues.size() - 1; i >= 0; i--) {
+			Cue c = cues.get(i);
+			if (t >= c.at) {
+				cues.remove(i);
+				if (t - c.at < 0.5f) play(c.sound, c.volume, c.pitch); // drop stale cues after a hitch
+			}
+		}
+	}
+
+	private void reelSounds(float t) {
 		int ticks = 0;
 		float slowest = SPEED;
 		boolean anyMoving = false;
 		for (Reel r : reels) {
 			ticks += (int) Math.floor(r.position(t));
-			if (!r.stopped(t)) {
+			if (r.position(t) > 0 && !r.stopped(t)) {
 				anyMoving = true;
 				slowest = Math.min(slowest, Math.abs(r.velocity(t)));
 			}
 		}
 		if (ticks != lastTickCount && anyMoving) {
-			float pitch = 0.8f + 0.9f * (1f - slowest / SPEED);
-			play(SoundEvents.NOTE_BLOCK_HAT, 0.3f, pitch);
+			float pitch = 0.8f + 1.0f * (1f - slowest / SPEED);
+			play(SoundEvents.NOTE_BLOCK_HAT.value(), 0.28f, pitch);
 		}
 		lastTickCount = ticks;
 
 		for (Reel r : reels) {
 			if (r.stopped(t) && !r.clunked) {
 				r.clunked = true;
-				play(SoundEvents.NOTE_BLOCK_BASEDRUM, 0.9f, 1f);
+				play(SoundEvents.NOTE_BLOCK_BASEDRUM.value(), 1f, 0.9f);
+				play(SoundEvents.IRON_DOOR_CLOSE, 0.25f, 1.8f);
 				if (r == reels[1] && reels[0].landed == reels[1].landed && reels[0].landed.jackpot()) {
-					play(SoundEvents.NOTE_BLOCK_BELL, 0.9f, 1.4f);
+					play(SoundEvents.NOTE_BLOCK_BELL.value(), 1f, 1.4f);
+					play(SoundEvents.NOTE_BLOCK_BELL.value(), 0.8f, 1.78f);
 				}
 			}
 		}
-		// The near-miss creep slips back: thud
 		if (reels[2].creep && reels[2].stopped(t) && !creepFallSounded
 				&& t - reels[2].stopAt >= CREEP_DELAY + CREEP_UP + CREEP_HOLD) {
 			creepFallSounded = true;
-			play(SoundEvents.NOTE_BLOCK_BASS, 0.9f, 0.6f);
-		}
-		// Rising drum roll while the last reel is in suspense
-		if (resolved && reels[0].stopped(t) && reels[1].stopped(t) && !reels[2].stopped(t)
-				&& reels[0].landed == reels[1].landed && reels[0].landed.jackpot()) {
-			int beat = (int) (t * 10f);
-			if (beat != reels[2].lastBeat) {
-				reels[2].lastBeat = beat;
-				float progress = clamp01((t - reels[1].stopAt) / (reels[2].stopAt - reels[1].stopAt));
-				play(SoundEvents.NOTE_BLOCK_SNARE, 0.4f, 0.8f + progress * 0.8f);
-			}
+			play(SoundEvents.NOTE_BLOCK_BASS.value(), 1f, 0.55f);
 		}
 	}
 
-	// ------------------------------------------------------------------ particles
+	/** Heartbeat that speeds up while the last reel decides your fate. */
+	private void suspenseSounds(float t) {
+		boolean tense = resolved && !announced && reels[0].stopped(t) && reels[1].stopped(t) && !reels[2].stopped(t)
+				&& reels[0].landed == reels[1].landed && reels[0].landed.jackpot();
+		if (!tense) {
+			heartbeatOn = false;
+			return;
+		}
+		if (!heartbeatOn) {
+			heartbeatOn = true;
+			nextHeartbeat = t;
+		}
+		if (t >= nextHeartbeat) {
+			float progress = clamp01((t - reels[1].stopAt) / Math.max(0.1f, reels[2].stopAt - reels[1].stopAt));
+			play(SoundEvents.WARDEN_HEARTBEAT, 0.9f, 1f + progress * 0.3f);
+			nextHeartbeat = t + 0.75f - 0.4f * progress;
+		}
+	}
 
-	private void burst(int confetti, ItemStack coin, int coins) {
+	private static float notePitch(int note) {
+		return (float) Math.pow(2, (note - 12) / 12.0);
+	}
+
+	// ================================================================ particles
+
+	private enum Kind { CONFETTI, COIN, SPARK, SMOKE, DUST }
+
+	private static final class Particle {
+		Kind kind;
+		float x, y, vx, vy, size, rot, spin, flutter, age, life = 99f;
+		int color;
+		ItemStack item;
+	}
+
+	private static final ItemStack COIN = new ItemStack(Items.GOLD_NUGGET);
+	private static final int[] CONFETTI_COLORS = {0xFFFFD700, 0xFFFF55FF, 0xFF55FFFF, 0xFF55FF55, 0xFFFF5555, 0xFFFFFFFF, 0xFFAA55FF};
+
+	private ItemStack coinFor() {
+		if (result == Outcome.DYE) {
+			ItemStack[] dyes = {new ItemStack(Items.DYE.magenta()), new ItemStack(Items.DYE.lightBlue()),
+					new ItemStack(Items.DYE.lime()), new ItemStack(Items.DYE.yellow()), new ItemStack(Items.DYE.pink())};
+			return dyes[rng.nextInt(dyes.length)];
+		}
+		return rng.nextInt(4) == 0 ? new ItemStack(Items.GOLD_INGOT) : COIN;
+	}
+
+	/** Effects that keep spawning for a while: coin fountain, fireworks, smoke. */
+	private void spawnOngoing(float t, float cx, float cy, float s, int sw, int sh) {
+		float dt = Math.max(0f, t - lastT);
+		float trayY = cy + (PANEL_H / 2f - SIGN_H / 2f - 6) * s;
+		if (t < fountainUntil) {
+			// Two coin cannons on the sides of the cabinet, shooting outward so the result stays readable
+			int n = Math.round(dt * 34f + rng.nextFloat() * 0.6f);
+			for (int i = 0; i < n; i++) {
+				Particle p = new Particle();
+				p.kind = Kind.COIN;
+				p.item = coinFor();
+				int side = rng.nextBoolean() ? 1 : -1;
+				p.x = cx + side * (PANEL_W / 2f + 6f) * s;
+				p.y = trayY - rng.nextFloat() * 40f * s;
+				p.vx = side * (60f + rng.nextFloat() * 170f);
+				p.vy = -200f - rng.nextFloat() * 200f;
+				p.rot = rng.nextFloat() * 6.28f;
+				p.spin = (rng.nextFloat() - 0.5f) * 12f;
+				particles.add(p);
+			}
+		}
+		if (fountainUntil > 0 && t < fountainUntil + 0.6f && t >= nextFirework) {
+			nextFirework = t + 0.35f + rng.nextFloat() * 0.35f;
+			firework(rng.nextFloat() * sw, 20 + rng.nextFloat() * sh * 0.45f);
+		}
+		if (t < smokeUntil && rng.nextFloat() < dt * 18f) {
+			Particle p = new Particle();
+			p.kind = Kind.SMOKE;
+			p.x = cx + (rng.nextFloat() - 0.5f) * PANEL_W * s * 0.8f;
+			p.y = cy - (PANEL_H / 2f + SIGN_H / 2f) * s;
+			p.vx = (rng.nextFloat() - 0.5f) * 14f;
+			p.vy = -18f - rng.nextFloat() * 18f;
+			p.size = 3f + rng.nextFloat() * 3f;
+			p.life = 1.6f + rng.nextFloat() * 0.8f;
+			int gr = 0x40 + rng.nextInt(0x30);
+			p.color = (gr << 16) | (gr << 8) | gr;
+			particles.add(p);
+		}
+	}
+
+	private void firework(float x, float y) {
+		int[] palette = result == Outcome.ALLOY ? new int[]{0xFFFFD700, 0xFFFFAA00, 0xFFFFF4B0, 0xFFFFFFFF}
+				: new int[]{0xFF000000 | hueRgb(rng.nextFloat()), 0xFF000000 | hueRgb(rng.nextFloat()), 0xFFFFFFFF};
+		int base = palette[rng.nextInt(palette.length)];
+		int n = 36 + rng.nextInt(16);
+		for (int i = 0; i < n; i++) {
+			Particle p = new Particle();
+			p.kind = Kind.SPARK;
+			p.x = x;
+			p.y = y;
+			double ang = i * Math.PI * 2 / n + rng.nextFloat() * 0.2f;
+			float sp = 70f + rng.nextFloat() * 60f;
+			p.vx = (float) Math.cos(ang) * sp;
+			p.vy = (float) Math.sin(ang) * sp;
+			p.color = rng.nextInt(4) == 0 ? 0xFFFFFFFF : base;
+			p.size = 2f;
+			p.life = 0.9f + rng.nextFloat() * 0.5f;
+			particles.add(p);
+		}
+		play(rng.nextBoolean() ? SoundEvents.FIREWORK_ROCKET_BLAST : SoundEvents.FIREWORK_ROCKET_TWINKLE, 0.6f, 0.9f + rng.nextFloat() * 0.3f);
+	}
+
+	private void confettiRain(int count) {
 		Minecraft mc = Minecraft.getInstance();
 		float w = mc.getWindow().getGuiScaledWidth();
-		int[] colors = {0xFFFFD700, 0xFFFF55FF, 0xFF55FFFF, 0xFF55FF55, 0xFFFF5555, 0xFFFFFFFF, 0xFFAA55FF};
-		for (int i = 0; i < confetti; i++) {
+		for (int i = 0; i < count; i++) {
 			Particle p = new Particle();
-			p.x = w / 2f + (rng.nextFloat() - 0.5f) * 80f;
-			p.y = 70f;
-			double ang = rng.nextFloat() * Math.PI * 2;
-			float sp = 60f + rng.nextFloat() * 260f;
-			p.vx = (float) Math.cos(ang) * sp;
-			p.vy = (float) Math.sin(ang) * sp - 160f;
-			p.color = colors[rng.nextInt(colors.length)];
+			p.kind = Kind.CONFETTI;
+			boolean burst = i < count / 2;
+			if (burst) { // cannon blast from behind the sign, mostly upward and outward
+				float side = rng.nextBoolean() ? 1f : -1f;
+				p.x = (machineCx > 0 ? machineCx : w / 2f) + side * (PANEL_W / 2f) * machineScale;
+				p.y = machineCy - (PANEL_H / 2f) * machineScale;
+				float sp = 80f + rng.nextFloat() * 240f;
+				p.vx = side * sp * (0.4f + rng.nextFloat() * 0.6f);
+				p.vy = -sp;
+			} else { // rain from the top of the screen
+				p.x = rng.nextFloat() * w;
+				p.y = -10f - rng.nextFloat() * 120f;
+				p.vx = (rng.nextFloat() - 0.5f) * 30f;
+				p.vy = 20f + rng.nextFloat() * 40f;
+			}
+			p.color = result == Outcome.DYE ? 0xFF000000 | hueRgb(rng.nextFloat()) : CONFETTI_COLORS[rng.nextInt(CONFETTI_COLORS.length)];
 			p.size = 1.5f + rng.nextFloat() * 2f;
 			p.rot = rng.nextFloat() * 6.28f;
 			p.spin = (rng.nextFloat() - 0.5f) * 14f;
 			p.flutter = rng.nextFloat() * 6.28f;
 			particles.add(p);
 		}
-		for (int i = 0; i < coins; i++) {
+	}
+
+	private void stampDust() {
+		Minecraft mc = Minecraft.getInstance();
+		float w = mc.getWindow().getGuiScaledWidth();
+		float x = machineCx > 0 ? machineCx : w / 2f;
+		float y = machineCy - (PANEL_H / 2f - REEL_MID) * machineScale;
+		for (int i = 0; i < 26; i++) {
 			Particle p = new Particle();
-			p.item = coin;
-			p.x = w / 2f + (rng.nextFloat() - 0.5f) * 40f;
-			p.y = 80f;
-			p.vx = (rng.nextFloat() - 0.5f) * 260f;
-			p.vy = -180f - rng.nextFloat() * 160f;
-			p.rot = rng.nextFloat() * 6.28f;
-			p.spin = (rng.nextFloat() - 0.5f) * 10f;
+			p.kind = Kind.DUST;
+			p.x = x + (rng.nextFloat() - 0.5f) * 90f * machineScale;
+			p.y = y + (rng.nextFloat() - 0.5f) * 20f;
+			p.vx = (rng.nextBoolean() ? 1 : -1) * (40f + rng.nextFloat() * 90f);
+			p.vy = -10f - rng.nextFloat() * 40f;
+			p.size = 1.5f + rng.nextFloat() * 2f;
+			p.life = 0.6f + rng.nextFloat() * 0.5f;
+			p.color = 0x8A6A5A;
 			particles.add(p);
 		}
 	}
@@ -683,60 +1048,89 @@ public final class SlotMachine {
 	private void renderParticles(GuiGraphicsExtractor g, float dt) {
 		if (particles.isEmpty()) return;
 		float h = g.guiHeight();
-		particles.removeIf(p -> p.y > h + 20);
+		particles.removeIf(p -> p.y > h + 24 || p.age > p.life);
+		if (particles.size() > 900) particles.subList(0, particles.size() - 900).clear();
 		for (Particle p : particles) {
 			p.age += dt;
-			if (p.item == null) {
-				// Confetti: air drag + sideways flutter so it drifts down like paper
-				p.vy += 320f * dt;
-				float drag = (float) Math.exp(-2.2f * dt);
-				p.vx *= drag;
-				p.vy *= drag;
-				p.x += (p.vx + (float) Math.sin(p.age * 6f + p.flutter) * 18f) * dt;
-			} else {
-				p.vy += 520f * dt;
-				p.x += p.vx * dt;
+			float lifeLeft = 1f - p.age / p.life;
+			switch (p.kind) {
+				case CONFETTI -> {
+					p.vy += 320f * dt;
+					float drag = (float) Math.exp(-2.2f * dt);
+					p.vx *= drag;
+					p.vy *= drag;
+					p.x += (p.vx + (float) Math.sin(p.age * 6f + p.flutter) * 18f) * dt;
+					p.y += p.vy * dt;
+				}
+				case COIN -> {
+					p.vy += 560f * dt;
+					p.x += p.vx * dt;
+					p.y += p.vy * dt;
+				}
+				case SPARK -> {
+					p.vy += 60f * dt;
+					float drag = (float) Math.exp(-2.5f * dt);
+					p.vx *= drag;
+					p.vy *= drag;
+					p.x += p.vx * dt;
+					p.y += p.vy * dt;
+				}
+				case SMOKE -> {
+					p.x += p.vx * dt;
+					p.y += p.vy * dt;
+					p.size += 6f * dt;
+				}
+				case DUST -> {
+					float drag = (float) Math.exp(-4f * dt);
+					p.vx *= drag;
+					p.vy = p.vy * drag + 40f * dt;
+					p.x += p.vx * dt;
+					p.y += p.vy * dt;
+				}
 			}
-			p.y += p.vy * dt;
 			p.rot += p.spin * dt;
 
 			g.pose().pushMatrix();
 			g.pose().translate(p.x, p.y);
-			g.pose().rotate(p.rot);
-			if (p.item != null) {
-				g.pose().translate(-8f, -8f);
-				g.item(p.item, 0, 0);
-			} else {
-				// Fake 3D flip: squash width over time
-				float flip = Math.abs((float) Math.cos(p.age * 7f + p.flutter));
-				g.pose().scale(Math.max(0.15f, flip), 1f);
-				int s = Math.max(1, Math.round(p.size));
-				g.fill(-s, -s / 2 - 1, s, s / 2 + 1, p.color);
+			switch (p.kind) {
+				case COIN -> {
+					g.pose().rotate(p.rot);
+					g.pose().translate(-8f, -8f);
+					g.item(p.item, 0, 0);
+				}
+				case CONFETTI -> {
+					g.pose().rotate(p.rot);
+					float flip = Math.abs((float) Math.cos(p.age * 7f + p.flutter));
+					g.pose().scale(Math.max(0.15f, flip), 1f);
+					int sz = Math.max(1, Math.round(p.size));
+					g.fill(-sz, -sz / 2 - 1, sz, sz / 2 + 1, p.color);
+				}
+				case SPARK -> {
+					float sz = p.size * Math.max(0.2f, lifeLeft);
+					g.pose().scale(sz, sz);
+					int a = (int) (clamp01(lifeLeft * 1.5f) * 255);
+					g.fill(-1, -1, 1, 1, (a << 24) | (p.color & 0xFFFFFF));
+				}
+				case SMOKE, DUST -> {
+					g.pose().scale(p.size, p.size);
+					int a = (int) (clamp01(lifeLeft) * (p.kind == Kind.SMOKE ? 150 : 200));
+					g.fill(-1, -1, 1, 1, (a << 24) | (p.color & 0xFFFFFF));
+				}
 			}
 			g.pose().popMatrix();
 		}
 	}
 
-	private static final class Particle {
-		float x, y, vx, vy, size, rot, spin, flutter, age;
-		int color;
-		ItemStack item;
-	}
-
-	// ------------------------------------------------------------------ reel
+	// ================================================================ reel
 
 	private final class Reel {
 		final int index;
 		final Map<Integer, Sym> strip = new HashMap<>();
 		int seed;
-		boolean planned;
-		float startAt;
-		float planAt, stopAt, planPos, planVel;
+		boolean planned, clunked, creep;
+		float startAt, planAt, stopAt, planPos, planVel;
 		int target;
 		Sym landed;
-		boolean clunked;
-		boolean creep;
-		int lastBeat = -1;
 
 		Reel(int index) {
 			this.index = index;
@@ -745,15 +1139,11 @@ public final class SlotMachine {
 		void reset(int seed) {
 			this.seed = seed;
 			strip.clear();
-			planned = false;
+			planned = clunked = creep = false;
 			landed = null;
-			clunked = false;
-			creep = false;
-			lastBeat = -1;
-			startAt = LEVER_TIME * 0.5f + index * REEL_STAGGER;
+			startAt = REEL_START + index * REEL_STAGGER;
 		}
 
-		/** The symbol at strip index i (procedural, unless overridden). */
 		Sym symbol(int i) {
 			Sym s = strip.get(i);
 			if (s != null) return s;
@@ -761,19 +1151,18 @@ public final class SlotMachine {
 			h ^= h >>> 15;
 			h *= 0x2C1B3C6D;
 			h ^= h >>> 12;
-			int r = Math.floorMod(h, 32);
-			if (r == 0) return Sym.ALLOY;   // tease: jackpots fly past while spinning
+			int r = Math.floorMod(h, 28);
+			if (r == 0) return Sym.ALLOY;   // jackpots flash past while spinning
 			if (r == 1) return Sym.DYE;
 			return FILLERS[Math.floorMod(h >>> 8, FILLERS.length)];
 		}
 
-		/** Free spin: a little wind-back, then smooth (quadratic) acceleration to full speed. */
+		/** Wind back while the lever is pulled, then smooth acceleration to full speed. */
 		float freePos(float t) {
 			float s = t - startAt;
 			if (s <= 0) {
-				// wind-back while the lever is pulled
-				float w = clamp01(t / startAt);
-				return -0.25f * (float) Math.sin(w * Math.PI);
+				float w = clamp01((t - LEVER_AT) / (startAt - LEVER_AT));
+				return t < LEVER_AT ? 0f : -0.3f * (float) Math.sin(w * Math.PI);
 			}
 			if (s < SPIN_UP) return SPEED * s * s / (2f * SPIN_UP);
 			return SPEED * (SPIN_UP / 2f) + SPEED * (s - SPIN_UP);
@@ -793,19 +1182,17 @@ public final class SlotMachine {
 				strip.remove(target);
 				strip.remove(target + 1);
 			}
-			this.planAt = now;
-			this.planPos = pos;
-			this.planVel = Math.max(1f, vel);
-			// A cubic ease-out starting at velocity v covers v*d/3 symbols in d seconds.
-			// Pick the next whole symbol past that, then solve d back so velocity is continuous.
-			// Always land at least 3 symbols ahead so the forced symbol is placed off-screen.
+			planAt = now;
+			planPos = pos;
+			planVel = Math.max(1f, vel);
+			// Cubic ease-out from velocity v covers v*d/3 symbols in d seconds; round to a whole symbol
+			// (at least 4 ahead so it is placed off-screen) and solve d back so velocity stays continuous.
 			float wantDist = planVel * (wantStop - now) / 3f;
-			this.target = Math.max((int) Math.ceil(planPos + wantDist), (int) Math.floor(planPos) + 3);
-			float dist = target - planPos;
-			this.stopAt = now + 3f * dist / planVel;
+			target = Math.max((int) Math.ceil(planPos + wantDist), (int) Math.floor(planPos) + 4);
+			stopAt = now + 3f * (target - planPos) / planVel;
 			strip.put(target, sym);
-			this.landed = sym;
-			this.planned = true;
+			landed = sym;
+			planned = true;
 		}
 
 		float position(float t) {
@@ -819,25 +1206,21 @@ public final class SlotMachine {
 			if (!planned || t <= planAt) return freeVel(t);
 			if (t >= stopAt) return 0f;
 			float u = (t - planAt) / (stopAt - planAt);
-			float d = stopAt - planAt;
-			return (target - planPos) * 3f * (1 - u) * (1 - u) / d;
+			return (target - planPos) * 3f * (1 - u) * (1 - u) / (stopAt - planAt);
 		}
 
-		/** After stopping: a quick damped kick, and on a near miss a cruel creep toward the jackpot. */
 		private float settle(float s) {
-			float kick = (float) (Math.sin(s * 38f) * Math.exp(-11f * s) * 0.09f);
+			float kick = (float) (Math.sin(s * 38f) * Math.exp(-11f * s) * 0.1f);
 			if (!creep) return kick;
-			// creep: shortly after landing, inch 40% toward the jackpot below... then fall back
 			float c = s - CREEP_DELAY;
 			if (c <= 0) return kick;
-			float creepAmt;
-			if (c < CREEP_UP) creepAmt = 0.4f * easeInOutSine(c / CREEP_UP);
-			else if (c < CREEP_UP + CREEP_HOLD) creepAmt = 0.4f;
-			else creepAmt = 0.4f * (1f - easeOutBounce(clamp01((c - CREEP_UP - CREEP_HOLD) / CREEP_DROP)));
-			return kick + creepAmt;
+			float amt;
+			if (c < CREEP_UP) amt = 0.42f * easeInOutSine(c / CREEP_UP);
+			else if (c < CREEP_UP + CREEP_HOLD) amt = 0.42f + 0.02f * (float) Math.sin((c - CREEP_UP) * 60f); // trembling...
+			else amt = 0.42f * (1f - easeOutBounce(clamp01((c - CREEP_UP - CREEP_HOLD) / CREEP_DROP)));
+			return kick + amt;
 		}
 
-		/** 0..1 bump used to jolt the cabinet when this reel lands. */
 		float impact(float t) {
 			if (!planned || t < stopAt) return 0f;
 			float s = t - stopAt;
@@ -849,7 +1232,11 @@ public final class SlotMachine {
 		}
 	}
 
-	// ------------------------------------------------------------------ easing & colour
+	// ================================================================ easing & colour
+
+	private static float approach(float cur, float target, float dt, float rate) {
+		return target + (cur - target) * (float) Math.exp(-rate * dt);
+	}
 
 	private static float clamp01(float v) {
 		return v < 0 ? 0 : (v > 1 ? 1 : v);
@@ -868,8 +1255,7 @@ public final class SlotMachine {
 
 	private static float easeOutBack(float u, float c1) {
 		u = clamp01(u);
-		float c3 = c1 + 1;
-		float x = u - 1;
+		float c3 = c1 + 1, x = u - 1;
 		return 1 + c3 * x * x * x + c1 * x * x;
 	}
 
@@ -886,7 +1272,6 @@ public final class SlotMachine {
 		return n1 * x * x + 0.984375f;
 	}
 
-	/** Smooth 0..1 sine pulse. */
 	private static float pulse(float t, float speed) {
 		return 0.5f + 0.5f * (float) Math.sin(t * speed);
 	}
@@ -899,8 +1284,8 @@ public final class SlotMachine {
 				| ((int) (ag + (bg - ag) * f) << 8) | (int) (ab + (bb - ab) * f);
 	}
 
-	/** Fully saturated hue (0..1 wraps) as 0xRRGGBB. */
-	private static int hueRgb(float h) {
+	/** Hue (0..1, wraps) at 75% saturation as 0xRRGGBB. */
+	static int hueRgb(float h) {
 		float hh = (h - (float) Math.floor(h)) * 6f, sat = 0.75f;
 		int sector = (int) hh;
 		float f = hh - sector;
@@ -931,10 +1316,6 @@ public final class SlotMachine {
 			n++;
 		}
 		return sb.toString();
-	}
-
-	private static void play(Holder<SoundEvent> sound, float volume, float pitch) {
-		play(sound.value(), volume, pitch);
 	}
 
 	private static void play(SoundEvent sound, float volume, float pitch) {

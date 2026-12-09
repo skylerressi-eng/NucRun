@@ -34,6 +34,40 @@ public class NucConfig {
 	/** Last spins, oldest first: A = alloy, D = dye, X = fail. */
 	public String history = "";
 	public float hudScale = 1f;
+	public float slotScale = 1f;
+	/** Most recent runs, oldest first (capped). */
+	public java.util.List<RunRecord> runs = new java.util.ArrayList<>();
+
+	public static final int MAX_RUNS = 100;
+
+	public static final class RunRecord {
+		public long at;          // epoch ms the run finished
+		public long timeMs;      // run duration, -1 if untimed
+		public java.util.List<String> loot;
+		/** Crystal name -> ms into the run when it was found/placed. */
+		public java.util.Map<String, Long> splits;
+
+		public RunRecord() {}
+
+		public RunRecord(long at, long timeMs, java.util.List<String> loot, java.util.Map<String, Long> splits) {
+			this.at = at;
+			this.timeMs = timeMs;
+			this.loot = loot;
+			this.splits = splits;
+		}
+
+		public boolean has(String needle) {
+			if (loot == null) return false;
+			for (String l : loot) if (l.toLowerCase(java.util.Locale.ROOT).contains(needle)) return true;
+			return false;
+		}
+	}
+
+	public void logRun(RunRecord r) {
+		if (runs == null) runs = new java.util.ArrayList<>();
+		runs.add(r);
+		while (runs.size() > MAX_RUNS) runs.remove(0);
+	}
 
 	public void pushHistory(char c) {
 		history = (history == null ? "" : history) + c;
@@ -58,6 +92,9 @@ public class NucConfig {
 		if (instance == null) instance = new NucConfig();
 		if (instance.history == null) instance.history = "";
 		if (!(instance.hudScale >= 0.5f && instance.hudScale <= 3f)) instance.hudScale = 1f; // also catches NaN
+		if (!(instance.slotScale >= 0.5f && instance.slotScale <= 2.5f)) instance.slotScale = 1f;
+		if (instance.runs == null) instance.runs = new java.util.ArrayList<>();
+		instance.runs.removeIf(r -> r == null);
 		if (instance.history.length() > 12) instance.history = instance.history.substring(instance.history.length() - 12);
 	}
 

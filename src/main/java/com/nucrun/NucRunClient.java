@@ -34,13 +34,17 @@ public class NucRunClient implements ClientModInitializer {
 		});
 
 		ClientTickEvents.END_CLIENT_TICK.register(RunTracker.INSTANCE::tick);
+		ClientTickEvents.END_CLIENT_TICK.register(NucRunScreen::tick);
 
 		HudElementRegistry.attachElementAfter(VanillaHudElements.CHAT,
 				Identifier.fromNamespaceAndPath(MOD_ID, "tracker"), (g, delta) -> TrackerHud.render(g));
 		HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(MOD_ID, "slots"), (g, delta) -> SlotMachine.INSTANCE.render(g));
 
 		ClientCommandRegistrationCallback.EVENT.register((dispatcher, ctx) -> dispatcher.register(literal("nucrun")
-				.executes(c -> help(c.getSource()))
+				.executes(c -> {
+					NucRunScreen.openNextTick();
+					return 1;
+				})
 				.then(literal("help").executes(c -> help(c.getSource())))
 				.then(literal("start").executes(c -> {
 					RunTracker.INSTANCE.startTimer();
@@ -87,6 +91,17 @@ public class NucRunClient implements ClientModInitializer {
 							cfg.save();
 							return ok(c.getSource(), "HUD scale set to " + cfg.hudScale);
 						})))
+				.then(literal("skip").executes(c -> {
+					SlotMachine.INSTANCE.skip();
+					return 1;
+				}))
+				.then(literal("slotscale")
+						.then(argument("scale", FloatArgumentType.floatArg(0.5f, 2.5f)).executes(c -> {
+							NucConfig cfg = NucConfig.get();
+							cfg.slotScale = FloatArgumentType.getFloat(c, "scale");
+							cfg.save();
+							return ok(c.getSource(), "Slot machine scale set to " + cfg.slotScale);
+						})))
 				.then(literal("stats").executes(c -> stats(c.getSource())))
 				.then(literal("resetstats").executes(c -> {
 					NucConfig old = NucConfig.get();
@@ -100,6 +115,7 @@ public class NucRunClient implements ClientModInitializer {
 					old.dryStreak = 0;
 					old.bestDryStreak = 0;
 					old.history = "";
+					old.runs.clear();
 					old.save();
 					RunTracker.INSTANCE.resetSession();
 					return ok(c.getSource(), "Lifetime stats wiped.");
@@ -130,12 +146,15 @@ public class NucRunClient implements ClientModInitializer {
 	private static int help(FabricClientCommandSource src) {
 		String[] lines = {
 				"§d§lNucRun commands",
+				"§f/nucrun §7- open the dashboard (stats, chart, settings, move HUD)",
 				"§f/nucrun start|stop|reset §7- manual timer / crystal control",
 				"§f/nucrun complete §7- count a run by hand (also spins)",
 				"§f/nucrun spin [alloy|dye|fail] §7- test the slot machine (doesn't count in stats)",
 				"§f/nucrun hud|anywhere|slots|sounds §7- toggles",
 				"§f/nucrun pos <x> <y> §7- move the HUD",
 				"§f/nucrun scale <0.5-3> §7- resize the HUD",
+				"§f/nucrun slotscale <0.5-2.5> §7- resize the slot machine",
+				"§f/nucrun skip §7- hide the current spin (still counts)",
 				"§f/nucrun stats|resetstats"
 		};
 		for (String l : lines) src.sendFeedback(Component.literal(l));
