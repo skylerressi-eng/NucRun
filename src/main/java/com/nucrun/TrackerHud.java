@@ -125,16 +125,18 @@ public final class TrackerHud {
 				int a = (int) ((1f - since / 1.2f) * 0x80);
 				g.fill(2, y - 1, w, y + lh - 1, (a << 24) | (rt.state(c).color & 0xFFFFFF));
 			}
-			// Crystal icon: a little gem that pulses while you still need it
-			int gx = PAD;
-			int gy = y + 1;
+			// Crystal icon: the real SkyBlock crystal, dimmed and pulsing while you still need it
+			int gx = PAD - 1;
+			int gy = y;
 			Crystal.State s = rt.state(c);
+			g.pose().pushMatrix();
+			g.pose().translate(gx, gy - 0.5f);
+			g.pose().scale(0.5f, 0.5f);
+			g.item(SkyItems.CRYSTALS[c.ordinal()].get(), 0, 0);
+			g.pose().popMatrix();
 			if (s == Crystal.State.MISSING) {
 				float p = 0.55f + 0.45f * (float) Math.sin(ms / 300.0 + c.ordinal());
-				g.fill(gx, gy, gx + 6, gy + 6, dim(c.color, p));
-			} else {
-				g.fill(gx, gy, gx + 6, gy + 6, c.color);
-				g.fill(gx + 1, gy + 1, gx + 3, gy + 3, 0xC0FFFFFF);
+				g.fill(gx, gy - 1, gx + 8, gy + 8, ((int) (0x90 * p) << 24));
 			}
 			g.pose().pushMatrix();
 			g.pose().translate(cur, 0f);
