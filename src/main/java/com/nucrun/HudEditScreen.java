@@ -41,6 +41,10 @@ public class HudEditScreen extends Screen {
 
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float a) {
+		Safe.render("HUD editor", g, gg -> drawScreen(gg, mouseX, mouseY, a));
+	}
+
+	private void drawScreen(GuiGraphicsExtractor g, int mouseX, int mouseY, float a) {
 		TrackerHud.render(g);
 		NucConfig cfg = NucConfig.get();
 		boolean over = isOverHud(mouseX, mouseY);

@@ -75,6 +75,10 @@ public class NucRunScreen extends Screen {
 
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float a) {
+		Safe.render("dashboard", g, gg -> drawScreen(gg, mouseX, mouseY, a));
+	}
+
+	private void drawScreen(GuiGraphicsExtractor g, int mouseX, int mouseY, float a) {
 		super.extractRenderState(g, mouseX, mouseY, a);
 		Font font = this.font;
 		NucConfig cfg = NucConfig.get();

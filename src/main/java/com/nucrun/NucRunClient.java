@@ -29,16 +29,18 @@ public class NucRunClient implements ClientModInitializer {
 	public void onInitializeClient() {
 		NucConfig.load();
 
+		// Everything Minecraft calls goes through Safe: a NucRun bug gets logged and skipped, never crashes the game
 		ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
-			if (!overlay) RunTracker.INSTANCE.onChat(message);
+			if (!overlay) Safe.run("chat reader", () -> RunTracker.INSTANCE.onChat(message));
 		});
 
-		ClientTickEvents.END_CLIENT_TICK.register(RunTracker.INSTANCE::tick);
-		ClientTickEvents.END_CLIENT_TICK.register(NucRunScreen::tick);
+		ClientTickEvents.END_CLIENT_TICK.register(mc -> Safe.run("run tracker", () -> RunTracker.INSTANCE.tick(mc)));
+		ClientTickEvents.END_CLIENT_TICK.register(mc -> Safe.run("dashboard", () -> NucRunScreen.tick(mc)));
 
-		HudElementRegistry.attachElementAfter(VanillaHudElements.CHAT,
-				Identifier.fromNamespaceAndPath(MOD_ID, "tracker"), (g, delta) -> TrackerHud.render(g));
-		HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(MOD_ID, "slots"), (g, delta) -> SlotMachine.INSTANCE.render(g));
+		HudElementRegistry.attachElementAfter(VanillaHudElements.CHAT, Identifier.fromNamespaceAndPath(MOD_ID, "tracker"),
+				(g, delta) -> Safe.render("HUD", g, TrackerHud::render));
+		HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(MOD_ID, "slots"),
+				(g, delta) -> Safe.render("slot machine", g, SlotMachine.INSTANCE::render));
 
 		ClientCommandRegistrationCallback.EVENT.register((dispatcher, ctx) -> dispatcher.register(literal("nucrun")
 				.executes(c -> {

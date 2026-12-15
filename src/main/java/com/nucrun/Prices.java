@@ -3,11 +3,10 @@ package com.nucrun;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -36,7 +35,6 @@ final class Prices {
 	private volatile Map<String, double[]> bazaar = Map.of(); // id -> {instant sell, instant buy}
 	private volatile long bazaarAt, itemsAt, lastAttempt;
 	private volatile boolean fetching;
-	private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
 
 	private Prices() {}
 
@@ -52,7 +50,7 @@ final class Prices {
 			try {
 				if (needItems) loadItems();
 				loadBazaar();
-			} catch (Exception e) {
+			} catch (Throwable e) {
 				NucRunClient.LOGGER.warn("NucRun: couldn't load bazaar prices: {}", e.toString());
 			} finally {
 				fetching = false;
@@ -66,12 +64,21 @@ final class Prices {
 		return bazaarAt > 0 && itemsAt > 0;
 	}
 
+	// Plain HttpURLConnection (java.base): some launchers bundle a trimmed Java without the java.net.http module
 	private JsonObject get(String url) throws Exception {
-		HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(20))
-				.header("User-Agent", "NucRun-mod").GET().build();
-		HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString());
-		if (res.statusCode() != 200) throw new IllegalStateException("HTTP " + res.statusCode() + " from " + url);
-		return JsonParser.parseString(res.body()).getAsJsonObject();
+		HttpURLConnection con = (HttpURLConnection) URI.create(url).toURL().openConnection();
+		try {
+			con.setConnectTimeout(10_000);
+			con.setReadTimeout(20_000);
+			con.setRequestProperty("User-Agent", "NucRun-mod");
+			int code = con.getResponseCode();
+			if (code != 200) throw new IllegalStateException("HTTP " + code + " from " + url);
+			try (InputStream in = con.getInputStream()) {
+				return JsonParser.parseString(new String(in.readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
+			}
+		} finally {
+			con.disconnect();
+		}
 	}
 
 	private void loadItems() throws Exception {
