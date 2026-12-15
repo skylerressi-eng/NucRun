@@ -1,6 +1,6 @@
 # NucRun
 
-A Fabric mod for Minecraft **26.2** that's built for Crystal Nucleus runs in Hypixel SkyBlock.
+A Fabric mod for Minecraft **26.3** that's built for Crystal Nucleus runs in Hypixel SkyBlock.
 
 ![preview](docs/preview.png)
 
@@ -40,8 +40,8 @@ The HUD only shows in the Crystal Hollows. It reads the `Area:` line in the tab 
 
 ## Install
 
-Requires Fabric Loader 0.20.1+, Fabric API and Java 25.
-Download [`NucRun.jar`](../../raw/claude/pensive-clarke-cc2mkq/NucRun.jar) and put it in your `mods` folder.
+Requires Fabric Loader 0.20.1+, Fabric API 0.169+ and Java 25.
+Download [`NucRun.jar`](../../raw/claude/pensive-clarke-cc2mkq/NucRun.jar) (Minecraft 26.3) and put it in your `mods` folder. Still on 26.2? Use [`NucRun-26.2.jar`](../../raw/claude/pensive-clarke-cc2mkq/NucRun-26.2.jar) instead.
 
 Type `/nucrun` in game to open the dashboard (stats, run-time chart, recent loot, settings, drag-to-move HUD).
 
